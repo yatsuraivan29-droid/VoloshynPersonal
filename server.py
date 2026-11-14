@@ -355,6 +355,8 @@ class WebsiteHandler(BaseHTTPRequestHandler):
         static_files = {
             "/styles.css": ("styles.css", "text/css; charset=utf-8"),
             "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+            "/favicon/favicon.png": ("favicon/favicon.png", "image/png"),
+            "/favicon.png": ("favicon/favicon.png", "image/png"),
         }
         if path in static_files:
             filename, content_type = static_files[path]

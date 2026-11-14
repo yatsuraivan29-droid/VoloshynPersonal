@@ -1,0 +1,16 @@
+{
+  "name": "voloshyn-personal",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "npx --yes netlify-cli@27.19.0 dev",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.9"
+  }
+}

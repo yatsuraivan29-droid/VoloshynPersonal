@@ -1,7 +1,8 @@
 # Voloshyn Personal
 
 Bilingual Ukrainian/Slovak recruitment website with a home page, a vacancy
-catalogue, an accessible application dialog, and a small same-origin Python API.
+catalogue, an accessible application dialog, a local Python API, and Netlify
+Functions for deployment.
 
 ## Run locally
 
@@ -61,26 +62,105 @@ Telegram links. Replace the setup placeholders before publishing. The privacy
 dialog is a basic notice, not legal advice; have it reviewed and completed with
 the agency's actual data-controller details before collecting real applications.
 
+## Netlify deployment and application storage
+
+Netlify builds the static site into `dist/` and publishes the functions in
+`netlify/functions/`. The routes `/api/jobs`, `/api/config`, and
+`/api/applications` are rewritten to the corresponding Functions. The original
+Python server remains available for local development and is not included in
+the published directory.
+
+The application endpoint stores each application as JSON in the site-wide
+`vp-applications` Netlify Blobs store. Optional resumes are stored separately
+in the site-wide `vp-resumes` store. Both use the `eu-central-1` Blobs region
+and strong consistency. The stores are site-wide, not deploy-specific, so
+records remain available after new deployments. No public API exposes stored
+applications or resumes. Netlify Blobs keeps a store in the region selected
+when it is first used; changing the region later does not move existing data.
+Keep the EU setting in place unless intentionally migrating the store.
+
+Link the Git repository to the Netlify project and let the repository's
+`netlify.toml` supply the build command, publish directory, redirects, and
+Function settings. Check the Netlify UI for any site-level build overrides
+that would take precedence. No Blob token is required in Function environment
+variables; Netlify provides the runtime credentials.
+
+Netlify Functions and Blobs require the site to be linked to a Netlify project.
+Function execution is left at Netlify's default region so deployment does not
+depend on a paid compute-region feature; request processing may therefore take
+place outside the EU. If EU processing is also required, Netlify documents
+Frankfurt (`fra`) region selection as a Pro/Enterprise feature that can be set
+in the Netlify project configuration. The Blobs stores remain explicitly
+configured for `eu-central-1`.
+
+The form accepts PDF and DOCX resumes up to 3 MiB. This lower limit leaves
+room for multipart encoding under Netlify's buffered Function request limit.
+Application records contain the validated fields, consent timestamp, and
+optional resume key. There is no automatic expiration or cleanup: do not delete
+temporary blobs until migration to Google Sheets/Drive has been verified.
+
+### View, export, and delete temporary data
+
+Use the Netlify UI at **Data & Storage → Blobs** to browse the two stores and
+download individual blobs. For local, authenticated access, set
+`NETLIFY_SITE_ID` to the project's ID and `NETLIFY_AUTH_TOKEN` to a Netlify
+personal access token in your shell environment; do not put either value in
+source control. Then run:
+
+```sh
+node scripts/blobs-admin.mjs list
+node scripts/blobs-admin.mjs show <application-id>
+node scripts/blobs-admin.mjs export .private-export
+node scripts/blobs-admin.mjs delete <application-id>
+node scripts/blobs-admin.mjs delete-all
+```
+
+`export` writes each application as JSON and its optional resume as a separate
+file. Protect and securely store the export because it contains personal data.
+Single-record deletion and deleting all records require an interactive
+confirmation. Do not run deletion until successful migration has been
+confirmed. Netlify Blobs data can also be inspected with the Netlify UI or the
+`netlify blobs:list`, `netlify blobs:get`, and `netlify blobs:delete` CLI
+commands; use the `eu-central-1` region when specifying a region explicitly.
+
+### Run the Netlify site locally
+
+Install dependencies and start Netlify's local development environment:
+
+```sh
+npm install
+npm run dev
+```
+
+The dev command downloads Netlify CLI 27.19.0 with `npx`; no CLI package is
+added to the application's dependency tree. Netlify CLI serves the static site
+and emulates Functions/Blobs locally. The local Blobs store is for development
+only; production records are in the site-wide store. Run the focused Function
+tests with:
+
+```sh
+npm test
+```
+
 ## Application storage and email
 
-The API validates required fields, consent, vacancy status, and optional PDF or
-DOCX content. Uploads have a 10 MiB request limit and are stored outside the
-public web root with restrictive filesystem permissions. The database keeps
-the submitted consent timestamp and a private storage reference; it exposes no
-application or resume retrieval endpoint. Protect and back up `DATA_DIR` as
-personal data, restrict server access, and define a retention/deletion process
-before production use.
+The Python API validates required fields, consent, vacancy status, and optional
+PDF or DOCX content. It retains its original private SQLite/file storage for
+local development. Netlify production submissions instead use the site-wide
+Blobs stores described above.
 
-Optional email notifications can be enabled with `SMTP_HOST`, `SMTP_PORT`,
-`SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and `APPLICATIONS_EMAIL`. Use
+Optional email notifications for the Python API can be enabled with
+`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and
+`APPLICATIONS_EMAIL`. Use
 `SMTP_USE_TLS=1` for STARTTLS. Keep credentials in the hosting provider's
 secret manager. A notification is sent only after the database has saved an
 application; email delivery failures are logged server-side and do not
 misrepresent the saved application as lost.
 
-Deploy behind HTTPS on a production-grade WSGI/reverse-proxy setup, configure
-backups and monitoring, and replace the sample photography with licensed
-agency-owned imagery as needed. External Unsplash images are used as visual
+For the Python server, deploy behind HTTPS on a production-grade
+WSGI/reverse-proxy setup. Configure backups and monitoring, and replace the
+sample photography with licensed agency-owned imagery as needed. External
+Unsplash images are used as visual
 examples; no vacancies, employers, compensation, or placement guarantees are
 pre-populated.
 

@@ -82,7 +82,9 @@ const copy = {
     commentLabel: "Коментар",
     commentPlaceholder: "Розкажіть про досвід або побажання",
     resumeLabel: "Резюме (PDF або DOCX)",
-    resumeHint: "Необов’язково · до 8 МБ",
+    resumeHint: "Необов’язково · до 3 МБ",
+    consentPrefix: "Підтверджую, що ознайомився/-лася з",
+    consentPrivacyLink: "повідомленням про обробку персональних даних",
     consentText: "Підтверджую, що ознайомився/-лася з повідомленням про обробку персональних даних. *",
     submitApplication: "Надіслати заявку",
     submitting: "Надсилаємо…",
@@ -91,7 +93,7 @@ const copy = {
     applicationSuccess: "Дякуємо! Заявку успішно збережено.",
     applicationError: "Не вдалося зберегти заявку. Перевір з’єднання та спробуй ще раз.",
     invalidEmail: "Перевір правильність email.",
-    fileTooLarge: "Файл завеликий. Максимальний розмір — 8 МБ.",
+    fileTooLarge: "Файл завеликий. Максимальний розмір — 3 МБ.",
     invalidFile: "Додай резюме у форматі PDF або DOCX.",
     consentRequired: "Підтверди ознайомлення з повідомленням про обробку персональних даних.",
     invalidSubmission: "Перевір обов’язкові поля та спробуй ще раз.",
@@ -191,7 +193,9 @@ const copy = {
     commentLabel: "Poznámka",
     commentPlaceholder: "Napíšte nám o svojich skúsenostiach alebo požiadavkách",
     resumeLabel: "Životopis (PDF alebo DOCX)",
-    resumeHint: "Nepovinné · maximálne 8 MB",
+    resumeHint: "Nepovinné · maximálne 3 MB",
+    consentPrefix: "Potvrdzujem, že som sa oboznámil/-a s",
+    consentPrivacyLink: "oznámením o spracúvaní osobných údajov",
     consentText: "Potvrdzujem, že som sa oboznámil/-a s informáciami o spracúvaní osobných údajov. *",
     submitApplication: "Odoslať žiadosť",
     submitting: "Odosielame…",
@@ -200,7 +204,7 @@ const copy = {
     applicationSuccess: "Ďakujeme! Vaša žiadosť bola úspešne uložená.",
     applicationError: "Žiadosť sa nepodarilo uložiť. Skontrolujte pripojenie a skúste to znova.",
     invalidEmail: "Skontrolujte, či je e-mailová adresa správna.",
-    fileTooLarge: "Súbor je príliš veľký. Maximálna veľkosť je 8 MB.",
+    fileTooLarge: "Súbor je príliš veľký. Maximálna veľkosť je 3 MB.",
     invalidFile: "Priložte životopis vo formáte PDF alebo DOCX.",
     consentRequired: "Potvrďte, že ste sa oboznámili s informáciami o spracúvaní osobných údajov.",
     invalidSubmission: "Skontrolujte povinné polia a skúste to znova.",
@@ -577,7 +581,7 @@ async function submitApplication(event) {
     return;
   }
   const resume = applicationForm.elements.resume.files[0];
-  if (resume && resume.size > 8 * 1024 * 1024) {
+  if (resume && resume.size > 3 * 1024 * 1024) {
     showFormError(t("fileTooLarge"));
     return;
   }
@@ -600,13 +604,14 @@ async function submitApplication(event) {
     invalid_file: "invalidFile",
     vacancy_unavailable: "vacancyUnavailable",
     rate_limited: "rateLimited",
-    request_too_large: "fileTooLarge"
+    request_too_large: "fileTooLarge",
+    file_too_large: "fileTooLarge"
   };
   try {
     const response = await fetch("/api/applications", { method: "POST", body: data, credentials: "same-origin" });
     const result = await response.json().catch(() => ({}));
     if (!response.ok || result.saved !== true) {
-      const errorKey = serverErrors[result.error];
+      const errorKey = response.status === 429 ? "rateLimited" : serverErrors[result.error];
       throw new Error(errorKey ? t(errorKey) : t("applicationError"));
     }
     formSuccess.textContent = t("applicationSuccess");
@@ -621,6 +626,13 @@ async function submitApplication(event) {
     submit.textContent = t("submitApplication");
   }
 }
+
+document.addEventListener("keydown", (event) => {
+  if ((event.key === "Enter" || event.key === " ") && event.target.closest("[data-open-privacy]")) {
+    event.preventDefault();
+    openDialog(privacyDialog);
+  }
+});
 
 document.addEventListener("click", (event) => {
   const languageButton = event.target.closest("[data-language]");

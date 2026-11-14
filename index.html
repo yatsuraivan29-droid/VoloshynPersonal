@@ -13,6 +13,8 @@
     <link rel="alternate" hreflang="uk" href="/">
     <link rel="alternate" hreflang="sk" href="/?lang=sk">
     <link rel="alternate" hreflang="x-default" href="/">
+    <link rel="icon" href="/favicon/favicon.png" type="image/png">
+    <link rel="apple-touch-icon" href="/favicon/favicon.png" type="image/png">
     <title>Voloshyn Personal — робота у Словаччині</title>
     <link rel="preconnect" href="https://images.unsplash.com">
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -80,7 +82,7 @@
 
     <dialog class="dialog application-dialog" id="application-dialog" aria-labelledby="application-title">
       <div class="dialog-panel">
-        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">×</button>
+        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">✕</button>
         <div class="dialog-heading">
           <span class="eyebrow" data-i18n="applicationEyebrow">Наступний крок</span>
           <h2 id="application-title" data-i18n="applicationTitle">Залишити резюме</h2>
@@ -122,11 +124,15 @@
             <label class="form-field form-field-full">
               <span data-i18n="resumeLabel">Резюме (PDF або DOCX)</span>
               <input type="file" name="resume" accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
-              <span class="field-hint" data-i18n="resumeHint">Необов’язково · до 8 МБ</span>
+              <span class="field-hint" data-i18n="resumeHint">Необов’язково · до 3 МБ</span>
             </label>
             <label class="consent-field form-field-full">
               <input type="checkbox" name="consent" required>
-              <span data-i18n="consentText">Підтверджую, що ознайомився/-лася з повідомленням про обробку персональних даних. <span class="required">*</span></span>
+              <span class="consent-copy">
+                <span data-i18n="consentPrefix">Підтверджую, що ознайомився/-лася з</span>
+                <button type="button" class="consent-link" data-open-privacy data-i18n="consentPrivacyLink" aria-label="Відкрити повідомлення про обробку персональних даних">повідомленням про обробку персональних даних</button>
+                <span class="required">*</span>
+              </span>
             </label>
           </div>
           <div class="form-actions">
@@ -140,7 +146,7 @@
 
     <dialog class="dialog privacy-dialog" id="privacy-dialog" aria-labelledby="privacy-title">
       <div class="dialog-panel">
-        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">×</button>
+        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">✕</button>
         <span class="eyebrow" data-i18n="privacyEyebrow">Ваші дані</span>
         <h2 id="privacy-title" data-i18n="privacyTitle">Повідомлення про конфіденційність</h2>
         <div class="privacy-copy" data-privacy-copy></div>
@@ -150,7 +156,7 @@
 
     <dialog class="dialog details-dialog" id="details-dialog" aria-labelledby="details-title">
       <div class="dialog-panel">
-        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">×</button>
+        <button class="dialog-close icon-button" type="button" data-close-dialog aria-label="Закрити" data-i18n-aria="close">✕</button>
         <div data-job-details></div>
         <button class="button button-primary details-apply" type="button" data-details-apply data-i18n="applyNow">Відгукнутися</button>
       </div>

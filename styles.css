@@ -150,7 +150,7 @@ h1, h2, h3 { color: var(--navy); line-height: 1.16; letter-spacing: -.035em; }
 .dialog { width: min(600px, calc(100% - 24px)); max-width: none; max-height: min(90dvh, 900px); padding: 0; overflow: visible; border: 0; border-radius: 15px; background: transparent; color: var(--text); }
 .dialog::backdrop { background: rgb(8 17 31 / 59%); backdrop-filter: blur(3px); }
 .dialog-panel { position: relative; max-height: min(90dvh, 900px); padding: 31px; overflow: auto; overscroll-behavior: contain; border: 1px solid rgb(228 234 242 / 80%); border-radius: 15px; background: #fff; box-shadow: 0 26px 80px rgb(8 17 31 / 24%); }
-.dialog-close { position: absolute; top: 15px; right: 15px; z-index: 1; display: grid; width: 35px; height: 35px; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: #fff; color: #647187; cursor: pointer; font-size: 22px; line-height: 1; }
+.dialog-close { position: absolute; top: 15px; right: 15px; z-index: 1; display: grid; width: 35px; height: 35px; padding: 0; place-items: center; border: 1px solid var(--line); border-radius: 50%; background: #fff; color: #647187; cursor: pointer; font-family: "SF Pro Display", "Segoe UI Symbol", "Arial Unicode MS", sans-serif; font-size: 18px; font-weight: 600; line-height: 1; letter-spacing: 0; -webkit-appearance: none; appearance: none; }
 .dialog-heading { padding-right: 35px; }
 .dialog-heading .eyebrow { margin-bottom: 10px; font-size: 10px; }
 .dialog-heading h2, .privacy-dialog h2 { margin-bottom: 9px; font-size: 29px; }
@@ -165,6 +165,9 @@ h1, h2, h3 { color: var(--navy); line-height: 1.16; letter-spacing: -.035em; }
 .required { color: #cc4343; }
 .field-hint { color: #8591a3; font-size: 10px; font-weight: 400; }
 .consent-field { display: flex; align-items: flex-start; gap: 9px; color: #59677a; font-size: 11px; font-weight: 400; line-height: 1.55; }
+.consent-copy { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.consent-link { padding: 0; border: 0; background: transparent; color: var(--blue); cursor: pointer; font: inherit; text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+.consent-link:hover, .consent-link:focus-visible { color: var(--blue-dark); }
 .consent-field input { width: 16px; height: 16px; flex: 0 0 auto; margin: 1px 0 0; accent-color: var(--blue); }
 .form-actions { display: flex; flex-wrap: wrap; gap: 9px; margin-top: 19px; }
 .form-actions .button { min-height: 44px; }
