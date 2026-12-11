@@ -441,6 +441,7 @@ test("Drive resume upload stays private and targets the CV folder", async () => 
   });
   assert.equal(result.id, "file-id");
   assert.equal(createArgs.requestBody.parents[0], "cv-folder-id");
+  assert.equal(createArgs.supportsAllDrives, true);
   assert.equal(createArgs.requestBody.name, "application-id.pdf");
   assert.equal(createArgs.requestBody.mimeType, "application/pdf");
   assert.equal(createArgs.requestBody.permissions, undefined);
@@ -543,7 +544,17 @@ test("Google application mocks write a PDF candidate and remove Drive file on Sh
     checkRateLimit: () => true,
     googleUploadResume: async () => ({ id: "file-id", name: "application.pdf", link: "https://drive.test/file" }),
     googleAppendCandidate: async () => {
-      throw new Error("mock sheets failure");
+      const error = new Error("Candidate write failed.");
+      error.response = {
+        status: 403,
+        data: {
+          error: {
+            message: "Candidate write failed.",
+            errors: [{ reason: "insufficientPermissions", domain: "global", message: "Write access denied." }],
+          },
+        },
+      };
+      throw error;
     },
     googleDeleteDriveFile: async (clients, fileId) => {
       deletedFileId = fileId;
@@ -560,7 +571,9 @@ test("Google application mocks write a PDF candidate and remove Drive file on Sh
   assert.equal(failedResumes.entries.size, 0);
   const serializedLog = JSON.stringify(loggedErrors);
   assert.match(serializedLog, /google_sheets_candidate_append/u);
-  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|mock sheets failure|resume\.pdf/u);
+  assert.match(serializedLog, /insufficientPermissions/u);
+  assert.match(serializedLog, /upstreamStatus":403/u);
+  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|resume\.pdf/u);
 });
 
 test("application rate limit rejects repeated direct Function calls", () => {
@@ -622,7 +635,28 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
     activeJobs: () => activeJobs,
     checkRateLimit: () => true,
     googleUploadResume: async () => {
-      throw new Error("mock drive failure");
+      const error = new Error("Permission denied for maria@example.com +421 900 123 456 Bearer ya29.test-secret.");
+      error.response = {
+        status: 403,
+        data: {
+          error: {
+            message: "Maria Kovalenko maria@example.com +421 900 123 456 private comment resume.pdf %PDF-1.7 private CV content.",
+            errors: [{
+              reason: "insufficientFilePermissions",
+              domain: "global",
+              message: "Maria Kovalenko maria@example.com +421 900 123 456 resume.pdf %PDF-1.7 private CV content.",
+            }, {
+              reason: { privateData: "Maria Kovalenko" },
+              domain: "global value",
+              message: "private comment",
+            }, {
+              reason: "r".repeat(101),
+              domain: "drive.googleapis.com",
+            }],
+          },
+        },
+      };
+      throw error;
     },
     createId: () => applicationId,
   });
@@ -635,8 +669,25 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
   assert.equal(applications.entries.size, 0);
   assert.equal(resumes.entries.size, 0);
   const serializedLog = JSON.stringify(loggedErrors);
+  const loggedDetails = loggedErrors[0][1];
   assert.match(serializedLog, /google_drive_upload/u);
-  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|mock drive failure|resume\.pdf/u);
+  assert.match(serializedLog, /upstreamStatus":403/u);
+  assert.deepEqual(Object.keys(loggedDetails).sort(), ["errors", "stage", "upstreamStatus"]);
+  assert.deepEqual(loggedDetails.errors, [
+    { reason: "insufficientFilePermissions", domain: "global" },
+    {},
+    { domain: "drive.googleapis.com" },
+  ]);
+  assert.doesNotMatch(
+    serializedLog,
+    /Maria Kovalenko|maria@example\.com|\+421 900 123 456|private comment|resume\.pdf|%PDF-1\.7|private CV content/u,
+  );
+  for (const entry of loggedDetails.errors) {
+    for (const value of Object.values(entry)) {
+      assert.ok(value.length <= 100);
+      assert.match(value, /^[A-Za-z0-9._-]+$/u);
+    }
+  }
 });
 
 test("Google configuration failures are logged by stage without leaking error text", async (t) => {

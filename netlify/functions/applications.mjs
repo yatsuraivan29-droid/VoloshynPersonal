@@ -33,6 +33,35 @@ function safeErrorStatus(error) {
   return Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined;
 }
 
+function safeGoogleErrorCode(value) {
+  if (
+    typeof value !== "string"
+    || value.length === 0
+    || value.length > 100
+    || !/^[A-Za-z0-9._-]+$/u.test(value)
+  ) {
+    return undefined;
+  }
+  return value;
+}
+
+function googleErrorDetails(error) {
+  const errors = error?.errors ?? error?.response?.data?.error?.errors ?? [];
+  return {
+    ...(safeErrorStatus(error) ? { upstreamStatus: safeErrorStatus(error) } : {}),
+    errors: Array.isArray(errors)
+      ? errors.slice(0, 5).map((entry) => {
+        const reason = safeGoogleErrorCode(entry?.reason);
+        const domain = safeGoogleErrorCode(entry?.domain);
+        return {
+          ...(reason ? { reason } : {}),
+          ...(domain ? { domain } : {}),
+        };
+      })
+      : [],
+  };
+}
+
 export function createApplicationsHandler({
   applicationStore = getApplicationStore,
   resumeStore = getResumeStore,
@@ -201,7 +230,7 @@ export function createApplicationsHandler({
       }
       console.error("Application submission failed.", {
         stage: failedStage ?? stage,
-        ...(safeErrorStatus(error) ? { upstreamStatus: safeErrorStatus(error) } : {}),
+        ...((failedStage ?? stage).startsWith("google_") ? googleErrorDetails(error) : {}),
       });
       return jsonResponse(500, { error: "save_failed" });
     }

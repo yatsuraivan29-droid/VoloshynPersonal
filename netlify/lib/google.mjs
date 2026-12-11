@@ -143,6 +143,7 @@ export async function uploadResume(clients, { applicationId, name, bytes, conten
   const extension = name.slice(name.lastIndexOf(".")).toLowerCase();
   const fileName = `${applicationId}${extension}`;
   const response = await clients.drive.files.create({
+    supportsAllDrives: true,
     requestBody: {
       name: fileName,
       mimeType: contentType,
