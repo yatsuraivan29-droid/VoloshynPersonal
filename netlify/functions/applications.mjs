@@ -1,13 +1,11 @@
 import { getStore } from "@netlify/blobs";
 import {
-  APPLICATIONS_STORE,
   BLOBS_REGION,
   RESUMES_STORE,
   RequestError,
   getActiveJobs,
   jsonResponse,
   parseApplicationForm,
-  recordKey,
   resumeKey,
   validateSubmission,
   checkApplicationRateLimit,
@@ -15,14 +13,8 @@ import {
 import {
   appendCandidate,
   createGoogleClients,
-  deleteDriveFile,
   readVacancies,
-  uploadResume,
 } from "../lib/google.mjs";
-
-function getApplicationStore() {
-  return getStore(APPLICATIONS_STORE, { region: BLOBS_REGION, consistency: "strong" });
-}
 
 function getResumeStore() {
   return getStore(RESUMES_STORE, { region: BLOBS_REGION, consistency: "strong" });
@@ -63,14 +55,11 @@ function googleErrorDetails(error) {
 }
 
 export function createApplicationsHandler({
-  applicationStore = getApplicationStore,
   resumeStore = getResumeStore,
   activeJobs,
   googleClients,
   googleClientFactory = createGoogleClients,
-  googleUploadResume = uploadResume,
   googleAppendCandidate = appendCandidate,
-  googleDeleteDriveFile = deleteDriveFile,
   checkRateLimit = checkApplicationRateLimit,
   createId = () => crypto.randomUUID().replaceAll("-", ""),
   clock = () => new Date(),
@@ -109,6 +98,7 @@ export function createApplicationsHandler({
         stage = "google_configuration";
         clients = googleClientFactory();
       }
+      if (!clients) throw new Error("Google Sheets is not configured.");
       let availableJobs;
       if (activeJobs) {
         stage = "vacancy_validation";
@@ -127,23 +117,8 @@ export function createApplicationsHandler({
       const storedResumeKey = validated.resumeExtension
         ? resumeKey(applicationId, validated.resumeExtension)
         : null;
-      const record = {
-        id: applicationId,
-        name: validated.name,
-        phone: validated.phone,
-        email: validated.email,
-        comment: validated.comment,
-        direction: validated.direction,
-        vacancy_id: validated.vacancyId,
-        resumeKey: storedResumeKey,
-        consentAt: submittedAt,
-        submittedAt,
-        language: fields.get("language") === "sk" ? "sk" : "ua",
-      };
 
       let resumeWasStored = false;
-      let applicationWasStored = false;
-      let uploadedResume = null;
       try {
         if (storedResumeKey && resume) {
           stage = "netlify_blobs_resume_write";
@@ -161,64 +136,29 @@ export function createApplicationsHandler({
           if (!result.modified) throw new Error("Resume blob key already exists.");
           resumeWasStored = true;
         }
-        stage = "netlify_blobs_application_write";
-        const result = await applicationStore().setJSON(recordKey(applicationId), record, {
-          onlyIfNew: true,
-          metadata: { applicationId, submittedAt },
+        stage = "google_sheets_candidate_append";
+        await googleAppendCandidate(clients, {
+          id: applicationId,
+          submittedAt,
+          name: validated.name,
+          phone: validated.phone,
+          email: validated.email,
+          comment: validated.comment,
+          desiredDirection: validated.direction,
+          vacancyId: validated.vacancyId,
+          resumeFileId: storedResumeKey ?? "",
+          resumeLink: "",
+          consentAt: submittedAt,
+          language: fields.get("language") === "sk" ? "sk" : "ua",
+          status: "new",
         });
-        if (!result.modified) throw new Error("Application blob key already exists.");
-        applicationWasStored = true;
-
-        if (clients) {
-          if (resume) {
-            stage = "google_drive_upload";
-            uploadedResume = await googleUploadResume(clients, {
-              applicationId,
-              name: resume.name,
-              bytes: resume.bytes,
-              contentType: validated.resumeExtension === ".pdf"
-                ? "application/pdf"
-                : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            });
-          }
-          stage = "google_sheets_candidate_append";
-          await googleAppendCandidate(clients, {
-            id: applicationId,
-            submittedAt,
-            name: validated.name,
-            phone: validated.phone,
-            email: validated.email,
-            comment: validated.comment,
-            desiredDirection: validated.direction,
-            vacancyId: validated.vacancyId,
-            resumeFileId: uploadedResume?.id ?? "",
-            resumeLink: uploadedResume?.link ?? "",
-            consentAt: submittedAt,
-            language: record.language,
-            status: "new",
-          });
-        }
       } catch (error) {
         failedStage = stage;
-        if (uploadedResume?.id) {
-          try {
-            await googleDeleteDriveFile(clients, uploadedResume.id);
-          } catch {
-            console.error("Application cleanup failed.", { stage: "google_drive_cleanup" });
-          }
-        }
         if (resumeWasStored && storedResumeKey) {
           try {
             await resumeStore().delete(storedResumeKey);
           } catch {
             console.error("Application cleanup failed.", { stage: "netlify_blobs_resume_cleanup" });
-          }
-        }
-        if (applicationWasStored) {
-          try {
-            await applicationStore().delete(recordKey(applicationId));
-          } catch {
-            console.error("Application cleanup failed.", { stage: "netlify_blobs_application_cleanup" });
           }
         }
         throw error;

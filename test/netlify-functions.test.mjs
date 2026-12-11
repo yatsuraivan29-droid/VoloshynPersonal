@@ -15,9 +15,7 @@ import { createApplicationsHandler } from "../netlify/functions/applications.mjs
 import { createJobsHandler } from "../netlify/functions/jobs.mjs";
 import {
   appendCandidate,
-  deleteDriveFile,
   readVacancies,
-  uploadResume,
   vacancyFromSheetRow,
   getGoogleConfig,
 } from "../netlify/lib/google.mjs";
@@ -56,17 +54,20 @@ function createMemoryStore() {
   };
 }
 
-function makeHandler({ applications = createMemoryStore(), resumes = createMemoryStore() } = {}) {
+function makeHandler({ resumes = createMemoryStore() } = {}) {
+  const candidates = [];
   const handler = createApplicationsHandler({
-    applicationStore: () => applications,
     resumeStore: () => resumes,
     activeJobs: () => activeJobs,
-    googleClients: null,
+    googleClients: {},
+    googleAppendCandidate: async (_clients, candidate) => {
+      candidates.push(candidate);
+    },
     checkRateLimit: () => true,
     createId: () => applicationId,
     clock: () => new Date("2025-01-02T03:04:05.000Z"),
   });
-  return { handler, applications, resumes };
+  return { handler, candidates, resumes };
 }
 
 function makeForm(overrides = {}, resume) {
@@ -208,41 +209,58 @@ test("submission validation accepts Latin names and multilingual comments", () =
   assert.throws(() => validate({ email: "not-an-email" }), (error) => error.code === "invalid_email");
 });
 
-test("a valid application and resume return success only after both blobs are saved", async () => {
-  const { handler, applications, resumes } = makeHandler();
+test("a valid application stores the resume blob and candidate row in Sheets only", async () => {
+  const { handler, candidates, resumes } = makeHandler();
   const response = await handler(postRequest(
     makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
   ));
   assert.equal(response.status, 201);
   assert.deepEqual(await response.json(), { saved: true });
-  assert.equal(applications.entries.size, 1);
   assert.equal(resumes.entries.size, 1);
-  const record = JSON.parse([...applications.entries.values()][0].toString("utf8"));
-  assert.equal(record.name, "Maria Kovalenko");
-  assert.equal(record.resumeKey, `resumes/${applicationId}.pdf`);
-  assert.equal(record.consentAt, "2025-01-02T03:04:05.000Z");
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].name, "Maria Kovalenko");
+  assert.equal(candidates[0].resumeFileId, `resumes/${applicationId}.pdf`);
+  assert.equal(candidates[0].resumeLink, "");
+  assert.equal(candidates[0].consentAt, "2025-01-02T03:04:05.000Z");
+  assert.equal(candidates[0].status, "new");
   assert.deepEqual([...resumes.entries.values()][0], Buffer.from("%PDF-1.7\nresume"));
 });
 
-test("failed application persistence rolls back the stored resume and never reports success", async (t) => {
-  t.mock.method(console, "error", () => {});
+test("a Google Sheets failure rolls back the newly stored resume blob", async (t) => {
   const resumes = createMemoryStore();
+  const loggedErrors = [];
   const handler = createApplicationsHandler({
-    applicationStore: () => ({
-      async setJSON() {
-        throw new Error("storage unavailable");
-      },
-    }),
     resumeStore: () => resumes,
     activeJobs: () => activeJobs,
+    googleClients: {},
+    googleAppendCandidate: async () => {
+      const error = new Error("Candidate write failed.");
+      error.response = {
+        status: 403,
+        data: {
+          error: {
+            message: "Candidate write failed.",
+            errors: [{ reason: "insufficientPermissions", domain: "global", message: "Write access denied." }],
+          },
+        },
+      };
+      throw error;
+    },
+    checkRateLimit: () => true,
     createId: () => applicationId,
   });
+  t.mock.method(console, "error", (...args) => loggedErrors.push(args));
   const response = await handler(postRequest(
     makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
   ));
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { error: "save_failed" });
   assert.equal(resumes.entries.size, 0);
+  const serializedLog = JSON.stringify(loggedErrors);
+  assert.match(serializedLog, /google_sheets_candidate_append/u);
+  assert.match(serializedLog, /insufficientPermissions/u);
+  assert.match(serializedLog, /upstreamStatus":403/u);
+  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|resume\.pdf|Candidate write failed/u);
 });
 
 test("honeypot, missing consent, stale vacancies, and foreign origins are rejected", async () => {
@@ -254,11 +272,11 @@ test("honeypot, missing consent, stale vacancies, and foreign origins are reject
     { fields: { name: "Марія Коваленко" }, status: 400, code: "invalid_name" },
     { fields: {}, origin: "https://other.test", status: 403, code: "origin_rejected" },
   ]) {
-    const { handler, applications, resumes } = makeHandler();
+    const { handler, candidates, resumes } = makeHandler();
     const response = await handler(postRequest(makeForm(fields), origin));
     assert.equal(response.status, status);
     assert.deepEqual(await response.json(), { error: code });
-    assert.equal(applications.entries.size, 0);
+    assert.equal(candidates.length, 0);
     assert.equal(resumes.entries.size, 0);
   }
 });
@@ -280,13 +298,13 @@ test("the endpoint rejects oversized request bodies and disallows other methods"
 });
 
 test("the endpoint rejects resumes over 3 MiB", async () => {
-  const { handler, applications, resumes } = makeHandler();
+  const { handler, candidates, resumes } = makeHandler();
   const response = await handler(postRequest(
     makeForm({}, { name: "resume.pdf", bytes: Buffer.alloc(MAX_RESUME_BYTES + 1, 0x41) }),
   ));
   assert.equal(response.status, 413);
   assert.deepEqual(await response.json(), { error: "file_too_large" });
-  assert.equal(applications.entries.size, 0);
+  assert.equal(candidates.length, 0);
   assert.equal(resumes.entries.size, 0);
 });
 
@@ -420,33 +438,6 @@ test("Google credentials support escaped private-key newlines without exposing c
   assert.equal(config.spreadsheetId, "sheet-id");
 });
 
-test("Drive resume upload stays private and targets the CV folder", async () => {
-  let createArgs;
-  const clients = {
-    config: { cvFolderId: "cv-folder-id" },
-    drive: {
-      files: {
-        async create(args) {
-          createArgs = args;
-          return { data: { id: "file-id", name: "application-id.pdf", webViewLink: "https://drive.test/file" } };
-        },
-      },
-    },
-  };
-  const result = await uploadResume(clients, {
-    applicationId: "application-id",
-    name: "resume.pdf",
-    bytes: Buffer.from("%PDF"),
-    contentType: "application/pdf",
-  });
-  assert.equal(result.id, "file-id");
-  assert.equal(createArgs.requestBody.parents[0], "cv-folder-id");
-  assert.equal(createArgs.supportsAllDrives, true);
-  assert.equal(createArgs.requestBody.name, "application-id.pdf");
-  assert.equal(createArgs.requestBody.mimeType, "application/pdf");
-  assert.equal(createArgs.requestBody.permissions, undefined);
-});
-
 test("Candidate append writes all fields to the configured sheet", async () => {
   let appendArgs;
   const clients = {
@@ -470,8 +461,8 @@ test("Candidate append writes all fields to the configured sheet", async () => {
     comment: "Test comment",
     desiredDirection: "production",
     vacancyId: "job-1",
-    resumeFileId: "file-id",
-    resumeLink: "https://drive.test/file",
+    resumeFileId: "resumes/application-id.pdf",
+    resumeLink: "",
     consentAt: "2025-01-02T03:04:05Z",
     language: "ua",
     status: "new",
@@ -487,93 +478,12 @@ test("Candidate append writes all fields to the configured sheet", async () => {
     "Test comment",
     "production",
     "job-1",
-    "file-id",
-    "https://drive.test/file",
+    "resumes/application-id.pdf",
+    "",
     "2025-01-02T03:04:05Z",
     "ua",
     "new",
   ]);
-});
-
-test("Google application mocks write a PDF candidate and remove Drive file on Sheets failure", async (t) => {
-  const applications = createMemoryStore();
-  const resumes = createMemoryStore();
-  let candidate;
-  let deletedFileId;
-  const googleClients = { configured: true };
-  const handler = createApplicationsHandler({
-    applicationStore: () => applications,
-    resumeStore: () => resumes,
-    googleClients,
-    activeJobs: () => activeJobs,
-    checkRateLimit: () => true,
-    googleUploadResume: async (clients, payload) => {
-      assert.equal(clients, googleClients);
-      assert.equal(payload.applicationId, applicationId);
-      return { id: "file-id", name: "application.pdf", link: "https://drive.test/file" };
-    },
-    googleAppendCandidate: async (clients, payload) => {
-      assert.equal(clients, googleClients);
-      candidate = payload;
-    },
-    googleDeleteDriveFile: async (clients, fileId) => {
-      assert.equal(clients, googleClients);
-      deletedFileId = fileId;
-    },
-    createId: () => applicationId,
-    clock: () => new Date("2025-01-02T03:04:05.000Z"),
-  });
-  const success = await handler(postRequest(
-    makeForm({ language: "sk" }, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
-  ));
-  assert.equal(success.status, 201);
-  assert.equal(candidate.resumeFileId, "file-id");
-  assert.equal(candidate.resumeLink, "https://drive.test/file");
-  assert.equal(candidate.status, "new");
-  assert.equal(candidate.language, "sk");
-  assert.equal(deletedFileId, undefined);
-
-  const failedApplications = createMemoryStore();
-  const failedResumes = createMemoryStore();
-  const loggedErrors = [];
-  const failedHandler = createApplicationsHandler({
-    applicationStore: () => failedApplications,
-    resumeStore: () => failedResumes,
-    googleClients,
-    activeJobs: () => activeJobs,
-    checkRateLimit: () => true,
-    googleUploadResume: async () => ({ id: "file-id", name: "application.pdf", link: "https://drive.test/file" }),
-    googleAppendCandidate: async () => {
-      const error = new Error("Candidate write failed.");
-      error.response = {
-        status: 403,
-        data: {
-          error: {
-            message: "Candidate write failed.",
-            errors: [{ reason: "insufficientPermissions", domain: "global", message: "Write access denied." }],
-          },
-        },
-      };
-      throw error;
-    },
-    googleDeleteDriveFile: async (clients, fileId) => {
-      deletedFileId = fileId;
-    },
-    createId: () => applicationId,
-  });
-  t.mock.method(console, "error", (...args) => loggedErrors.push(args));
-  const failed = await failedHandler(postRequest(
-    makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
-  ));
-  assert.equal(failed.status, 500);
-  assert.equal(deletedFileId, "file-id");
-  assert.equal(failedApplications.entries.size, 0);
-  assert.equal(failedResumes.entries.size, 0);
-  const serializedLog = JSON.stringify(loggedErrors);
-  assert.match(serializedLog, /google_sheets_candidate_append/u);
-  assert.match(serializedLog, /insufficientPermissions/u);
-  assert.match(serializedLog, /upstreamStatus":403/u);
-  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|resume\.pdf/u);
 });
 
 test("application rate limit rejects repeated direct Function calls", () => {
@@ -586,7 +496,7 @@ test("application rate limit rejects repeated direct Function calls", () => {
   assert.equal(checkApplicationRateLimit(request), false);
 });
 
-test("DOCX and no-resume applications are written without public Drive access", async () => {
+test("DOCX resumes are stored privately and no-resume applications keep resume fields empty", async () => {
   const docx = createDocx([
     ["[Content_Types].xml", "<Types/>"],
     ["word/document.xml", "<document/>"],
@@ -595,47 +505,26 @@ test("DOCX and no-resume applications are written without public Drive access", 
     null,
     { name: "resume.docx", bytes: docx },
   ]) {
-    const applications = createMemoryStore();
-    const resumes = createMemoryStore();
-    let candidate;
-    let uploadCalled = false;
-    const googleClients = { configured: true };
-    const handler = createApplicationsHandler({
-      applicationStore: () => applications,
-      resumeStore: () => resumes,
-      googleClients,
-      activeJobs: () => activeJobs,
-      checkRateLimit: () => true,
-      googleUploadResume: async () => {
-        uploadCalled = true;
-        return { id: "private-file-id", name: "application.docx", link: "https://drive.test/private" };
-      },
-      googleAppendCandidate: async (clients, payload) => {
-        candidate = payload;
-      },
-      createId: () => applicationId,
-    });
+    const { handler, candidates, resumes } = makeHandler();
     const response = await handler(postRequest(makeForm({}, resume)));
     assert.equal(response.status, 201);
-    assert.equal(candidate.status, "new");
-    assert.equal(candidate.resumeFileId, resume ? "private-file-id" : "");
-    assert.equal(candidate.resumeLink, resume ? "https://drive.test/private" : "");
-    assert.equal(uploadCalled, Boolean(resume));
+    assert.equal(candidates[0].status, "new");
+    assert.equal(candidates[0].resumeFileId, resume ? `resumes/${applicationId}.docx` : "");
+    assert.equal(candidates[0].resumeLink, "");
+    assert.equal(resumes.entries.size, resume ? 1 : 0);
   }
 });
 
-test("Google Drive upload failure removes temporary Blobs and reports save failure", async (t) => {
-  const applications = createMemoryStore();
+test("Google Sheets error logging omits personal data and rolls back uploaded resumes", async (t) => {
   const resumes = createMemoryStore();
   const loggedErrors = [];
   const handler = createApplicationsHandler({
-    applicationStore: () => applications,
     resumeStore: () => resumes,
     googleClients: { configured: true },
     activeJobs: () => activeJobs,
     checkRateLimit: () => true,
-    googleUploadResume: async () => {
-      const error = new Error("Permission denied for maria@example.com +421 900 123 456 Bearer ya29.test-secret.");
+    googleAppendCandidate: async () => {
+      const error = new Error("Permission denied for Maria Kovalenko maria@example.com +421 900 123 456 Bearer ya29.test-secret.");
       error.response = {
         status: 403,
         data: {
@@ -651,7 +540,7 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
               message: "private comment",
             }, {
               reason: "r".repeat(101),
-              domain: "drive.googleapis.com",
+              domain: "sheets.googleapis.com",
             }],
           },
         },
@@ -666,17 +555,16 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
   ));
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { error: "save_failed" });
-  assert.equal(applications.entries.size, 0);
   assert.equal(resumes.entries.size, 0);
   const serializedLog = JSON.stringify(loggedErrors);
   const loggedDetails = loggedErrors[0][1];
-  assert.match(serializedLog, /google_drive_upload/u);
+  assert.match(serializedLog, /google_sheets_candidate_append/u);
   assert.match(serializedLog, /upstreamStatus":403/u);
   assert.deepEqual(Object.keys(loggedDetails).sort(), ["errors", "stage", "upstreamStatus"]);
   assert.deepEqual(loggedDetails.errors, [
     { reason: "insufficientFilePermissions", domain: "global" },
     {},
-    { domain: "drive.googleapis.com" },
+    { domain: "sheets.googleapis.com" },
   ]);
   assert.doesNotMatch(
     serializedLog,
@@ -693,7 +581,6 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
 test("Google configuration failures are logged by stage without leaking error text", async (t) => {
   const loggedErrors = [];
   const handler = createApplicationsHandler({
-    applicationStore: () => createMemoryStore(),
     resumeStore: () => createMemoryStore(),
     googleClientFactory: () => {
       throw new Error("private key configuration details");

@@ -1,5 +1,4 @@
 import { google } from "googleapis";
-import { Readable } from "node:stream";
 
 export const GOOGLE_VACANCIES_DEFAULT = "Vacancies";
 export const GOOGLE_CANDIDATES_DEFAULT = "Candidates";
@@ -40,14 +39,12 @@ function parseServiceAccountJson(value) {
 export function getGoogleConfig(env = process.env) {
   const credentials = parseServiceAccountJson(env.GOOGLE_SERVICE_ACCOUNT_JSON);
   const spreadsheetId = env.GOOGLE_SPREADSHEET_ID?.trim();
-  const cvFolderId = env.GOOGLE_DRIVE_CV_FOLDER_ID?.trim();
   const vacanciesSheetName = env.GOOGLE_VACANCIES_SHEET_NAME?.trim() || GOOGLE_VACANCIES_DEFAULT;
   const candidatesSheetName = env.GOOGLE_CANDIDATES_SHEET_NAME?.trim() || GOOGLE_CANDIDATES_DEFAULT;
   return {
     configured: Boolean(credentials && spreadsheetId),
     credentials,
     spreadsheetId,
-    cvFolderId,
     vacanciesSheetName,
     candidatesSheetName,
   };
@@ -57,15 +54,11 @@ export function createGoogleClients(config = getGoogleConfig()) {
   if (!config.configured) return null;
   const auth = new google.auth.GoogleAuth({
     credentials: config.credentials,
-    scopes: [
-      "https://www.googleapis.com/auth/spreadsheets",
-      "https://www.googleapis.com/auth/drive.file",
-    ],
+    scopes: ["https://www.googleapis.com/auth/spreadsheets"],
   });
   return {
     config,
     sheets: google.sheets({ version: "v4", auth }),
-    drive: google.drive({ version: "v3", auth }),
   };
 }
 
@@ -135,36 +128,6 @@ export async function readVacancies(clients) {
     .map((values) => Object.fromEntries(VACANCY_COLUMNS.map((column, index) => [column, values[index] ?? ""])))
     .filter((row) => row.id)
     .map(vacancyFromSheetRow);
-}
-
-export async function uploadResume(clients, { applicationId, name, bytes, contentType }) {
-  if (!clients) return null;
-  if (!clients.config.cvFolderId) throw new Error("GOOGLE_DRIVE_CV_FOLDER_ID is not configured.");
-  const extension = name.slice(name.lastIndexOf(".")).toLowerCase();
-  const fileName = `${applicationId}${extension}`;
-  const response = await clients.drive.files.create({
-    supportsAllDrives: true,
-    requestBody: {
-      name: fileName,
-      mimeType: contentType,
-      parents: [clients.config.cvFolderId],
-    },
-    media: {
-      mimeType: contentType,
-      body: Readable.from([bytes]),
-    },
-    fields: "id,name,webViewLink",
-  });
-  return {
-    id: response.data.id,
-    name: response.data.name,
-    link: response.data.webViewLink ?? "",
-  };
-}
-
-export async function deleteDriveFile(clients, fileId) {
-  if (!clients || !fileId) return;
-  await clients.drive.files.delete({ fileId });
 }
 
 export async function appendCandidate(clients, candidate) {

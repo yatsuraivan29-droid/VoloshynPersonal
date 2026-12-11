@@ -70,14 +70,19 @@ Netlify builds the static site into `dist/` and publishes the functions in
 Python server remains available for local development and is not included in
 the published directory.
 
-The application endpoint stores each application as JSON in the site-wide
-`vp-applications` Netlify Blobs store. Optional resumes are stored separately
-in the site-wide `vp-resumes` store. Both use the `eu-central-1` Blobs region
-and strong consistency. The stores are site-wide, not deploy-specific, so
-records remain available after new deployments. No public API exposes stored
-applications or resumes. Netlify Blobs keeps a store in the region selected
-when it is first used; changing the region later does not move existing data.
-Keep the EU setting in place unless intentionally migrating the store.
+New applications are recorded in the Google Sheets `Candidates` sheet using
+the server-side Service Account. Optional PDF/DOCX resumes are stored as
+private blobs in the site-wide `vp-resumes` Netlify Blobs store. The sheet's
+`resume_file_id` field contains the internal blob key, and `resume_link` is
+left empty; no public resume URL or resume-download endpoint is created.
+Application data is not newly written to `vp-applications`; that store is
+retained unchanged for historical records and existing administrative tools.
+
+Both Blobs stores use the `eu-central-1` region and strong consistency. The
+stores are site-wide, not deploy-specific, so records remain available after
+new deployments. Netlify Blobs keeps a store in the region selected when it is
+first used; changing the region later does not move existing data. Keep the EU
+setting in place unless intentionally migrating the store.
 
 Link the Git repository to the Netlify project and let the repository's
 `netlify.toml` supply the build command, publish directory, redirects, and
@@ -93,16 +98,20 @@ Frankfurt (`fra`) region selection as a Pro/Enterprise feature that can be set
 in the Netlify project configuration. The Blobs stores remain explicitly
 configured for `eu-central-1`.
 
-The form accepts PDF and DOCX resumes up to 3 MiB. This lower limit leaves
-room for multipart encoding under Netlify's buffered Function request limit.
-Application records contain the validated fields, consent timestamp, and
-optional resume key. There is no automatic expiration or cleanup: do not delete
-temporary blobs until migration to Google Sheets/Drive has been verified.
+The form accepts PDF and DOCX resumes up to 3 MiB, with a 4 MiB total request
+body limit. This leaves room for multipart encoding under Netlify's buffered
+Function request limit. Resume blobs have no automatic expiration or cleanup.
+If writing a candidate row to Sheets fails after a resume was stored, the
+Function attempts to delete that new blob.
 
 ### View, export, and delete temporary data
 
-Use the Netlify UI at **Data & Storage → Blobs** to browse the two stores and
-download individual blobs. For local, authenticated access, set
+Use the Netlify UI at **Data & Storage → Blobs** to browse the stores and
+download individual blobs. `scripts/blobs-admin.mjs` continues to manage
+historical application JSON records in `vp-applications`; it does not list new
+applications because those are stored in Google Sheets. Its `delete-all`
+command also deletes every resume under `vp-resumes`, including resumes
+associated with new sheet rows. For local, authenticated access, set
 `NETLIFY_SITE_ID` to the project's ID and `NETLIFY_AUTH_TOKEN` to a Netlify
 personal access token in your shell environment; do not put either value in
 source control. Then run:
@@ -115,11 +124,12 @@ node scripts/blobs-admin.mjs delete <application-id>
 node scripts/blobs-admin.mjs delete-all
 ```
 
-`export` writes each application as JSON and its optional resume as a separate
-file. Protect and securely store the export because it contains personal data.
-Single-record deletion and deleting all records require an interactive
-confirmation. Do not run deletion until successful migration has been
-confirmed. Netlify Blobs data can also be inspected with the Netlify UI or the
+`export` writes each historical application as JSON and its optional resume
+as a separate file. Protect and securely store the export because it contains
+personal data. Single-record deletion and deleting all records require an
+interactive confirmation. Take care with `delete-all`: it deletes all resume
+blobs, including those referenced by current Google Sheets rows. Netlify Blobs
+data can also be inspected with the Netlify UI or the
 `netlify blobs:list`, `netlify blobs:get`, and `netlify blobs:delete` CLI
 commands; use the `eu-central-1` region when specifying a region explicitly.
 
@@ -146,8 +156,10 @@ npm test
 
 The Python API validates required fields, consent, vacancy status, and optional
 PDF or DOCX content. It retains its original private SQLite/file storage for
-local development. Netlify production submissions instead use the site-wide
-Blobs stores described above.
+local development. Netlify production submissions instead use Google Sheets
+for application records and the site-wide `vp-resumes` Blobs store for
+optional resumes, as described above. The legacy `vp-applications` store is
+not used for new submissions.
 
 Optional email notifications for the Python API can be enabled with
 `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, and
