@@ -15,6 +15,7 @@ import { createJobsHandler } from "../netlify/functions/jobs.mjs";
 import {
   appendCandidate,
   deleteDriveFile,
+  readVacancies,
   uploadResume,
   vacancyFromSheetRow,
   getGoogleConfig,
@@ -262,42 +263,92 @@ test("store names target site-wide records and resumes", () => {
   assert.equal(RESUMES_STORE, "vp-resumes");
 });
 
-test("Google vacancy rows are mapped to the frontend shape", () => {
+test("Google vacancy rows split all bilingual text columns into the frontend shape", () => {
   const vacancy = vacancyFromSheetRow({
     id: "job-1",
     active: "TRUE",
     expiresAt: "2027-12-31",
     category: "production",
-    title_ua: "Оператор",
-    title_sk: "Operátor",
-    city_ua: "Братислава",
-    city_sk: "Bratislava",
-    salary_ua: "1200",
-    salary_sk: "1200",
-    salaryType_ua: "на місяць",
-    salaryType_sk: "mesačne",
-    schedule_ua: "Денна зміна",
-    schedule_sk: "Denná smena",
-    housing_ua: "Житло",
-    housing_sk: "Ubytovanie",
-    shortDescription_ua: "Короткий опис",
-    shortDescription_sk: "Stručný opis",
-    responsibilities_ua: "Перше\n\nДруге",
-    responsibilities_sk: "Prvá\nDruhá",
-    requirements_ua: "Досвід\n",
-    requirements_sk: "Skúsenosti",
-    conditions_ua: "Оплата\nСтраховка",
-    conditions_sk: "Výplata\nPoistenie",
+    title: "Оператор / Operátor",
+    city: "Братислава / Bratislava",
+    salary: "1200 / 1200",
+    salaryType: "на місяць / mesačne",
+    schedule: "Денна зміна / Denná smena",
+    housing: "Житло / Ubytovanie",
+    shortDescription: "Короткий опис / Stručný opis",
+    responsibilities: "Перше\nДруге / Prvá\nDruhá",
+    requirements: "Досвід / Skúsenosti",
+    conditions: "Оплата\nСтраховка / Výplata\nPoistenie",
   });
   assert.equal(vacancy.id, "job-1");
   assert.equal(vacancy.active, true);
   assert.equal(vacancy.category, "production");
   assert.deepEqual(vacancy.title, { ua: "Оператор", sk: "Operátor" });
   assert.deepEqual(vacancy.city, { ua: "Братислава", sk: "Bratislava" });
+  assert.deepEqual(vacancy.salary, { ua: "1200", sk: "1200" });
+  assert.deepEqual(vacancy.salaryType, { ua: "на місяць", sk: "mesačne" });
+  assert.deepEqual(vacancy.schedule, { ua: "Денна зміна", sk: "Denná smena" });
+  assert.deepEqual(vacancy.housing, { ua: "Житло", sk: "Ubytovanie" });
+  assert.deepEqual(vacancy.shortDescription, { ua: "Короткий опис", sk: "Stručný opis" });
   assert.deepEqual(vacancy.responsibilities, {
     ua: ["Перше", "Друге"],
     sk: ["Prvá", "Druhá"],
   });
+  assert.deepEqual(vacancy.requirements, { ua: ["Досвід"], sk: ["Skúsenosti"] });
+  assert.deepEqual(vacancy.conditions, {
+    ua: ["Оплата", "Страховка"],
+    sk: ["Výplata", "Poistenie"],
+  });
+});
+
+test("Google Sheets Vacancies reads the fixed 14-column bilingual layout", async () => {
+  const headers = [
+    "id", "active", "expiresAt", "category", "title", "city", "salary",
+    "salaryType", "schedule", "housing", "shortDescription",
+    "responsibilities", "requirements", "conditions",
+  ];
+  const row = [
+    "job-1", "TRUE", "2027-12-31", "production",
+    "Оператор / Operátor", "Братислава / Bratislava", "1200 / 1200",
+    "на місяць / mesačne", "Денна зміна / Denná smena",
+    "Житло / Ubytovanie", "Опис UA / Opis SK",
+    "Перше\nДруге / Prvá\nDruhá", "Досвід / Skúsenosti",
+    "Оплата\nСтраховка / Výplata\nPoistenie",
+  ];
+  let request;
+  const clients = {
+    config: { spreadsheetId: "sheet-id", vacanciesSheetName: "Vacancies" },
+    sheets: {
+      spreadsheets: {
+        values: {
+          async get(args) {
+            request = args;
+            return { data: { values: [headers, row] } };
+          },
+        },
+      },
+    },
+  };
+  const [vacancy] = await readVacancies(clients);
+  assert.equal(request.range, "Vacancies!A:N");
+  assert.equal(row.length, 14);
+  assert.equal(vacancy.id, "job-1");
+  assert.equal(vacancy.active, true);
+  assert.equal(vacancy.expiresAt, "2027-12-31");
+  assert.equal(vacancy.category, "production");
+
+  for (const [field, ua, sk] of [
+    ["title", "Оператор", "Operátor"],
+    ["city", "Братислава", "Bratislava"],
+    ["salary", "1200", "1200"],
+    ["salaryType", "на місяць", "mesačne"],
+    ["schedule", "Денна зміна", "Denná smena"],
+    ["housing", "Житло", "Ubytovanie"],
+    ["shortDescription", "Опис UA", "Opis SK"],
+  ]) {
+    assert.deepEqual(vacancy[field], { ua, sk });
+  }
+  assert.deepEqual(vacancy.responsibilities, { ua: ["Перше", "Друге"], sk: ["Prvá", "Druhá"] });
   assert.deepEqual(vacancy.requirements, { ua: ["Досвід"], sk: ["Skúsenosti"] });
   assert.deepEqual(vacancy.conditions, {
     ua: ["Оплата", "Страховка"],

@@ -3,6 +3,22 @@ import { Readable } from "node:stream";
 
 export const GOOGLE_VACANCIES_DEFAULT = "Vacancies";
 export const GOOGLE_CANDIDATES_DEFAULT = "Candidates";
+const VACANCY_COLUMNS = [
+  "id",
+  "active",
+  "expiresAt",
+  "category",
+  "title",
+  "city",
+  "salary",
+  "salaryType",
+  "schedule",
+  "housing",
+  "shortDescription",
+  "responsibilities",
+  "requirements",
+  "conditions",
+];
 
 function parseServiceAccountJson(value) {
   if (!value) return null;
@@ -57,21 +73,29 @@ function cleanText(value) {
   return String(value ?? "").trim();
 }
 
-function localizedValue(row, prefix) {
+function splitLocalized(value) {
+  const text = cleanText(value);
+  const separator = text.indexOf("/");
+  if (separator < 0) return { ua: text, sk: "" };
   return {
-    ua: cleanText(row[`${prefix}_ua`]),
-    sk: cleanText(row[`${prefix}_sk`]),
+    ua: text.slice(0, separator).trim(),
+    sk: text.slice(separator + 1).trim(),
   };
 }
 
-function localizedList(row, prefix) {
+function localizedValue(value) {
+  return splitLocalized(value);
+}
+
+function localizedList(value) {
   const split = (value) => String(value ?? "")
     .split(/\r?\n/)
     .map((item) => item.trim())
     .filter(Boolean);
+  const localized = splitLocalized(value);
   return {
-    ua: split(row[`${prefix}_ua`]),
-    sk: split(row[`${prefix}_sk`]),
+    ua: split(localized.ua),
+    sk: split(localized.sk),
   };
 }
 
@@ -87,16 +111,16 @@ export function vacancyFromSheetRow(row) {
     active: activeValue(row.active),
     ...(expiresAt ? { expiresAt } : {}),
     category: cleanText(row.category),
-    title: localizedValue(row, "title"),
-    city: localizedValue(row, "city"),
-    salary: localizedValue(row, "salary"),
-    salaryType: localizedValue(row, "salaryType"),
-    schedule: localizedValue(row, "schedule"),
-    housing: localizedValue(row, "housing"),
-    shortDescription: localizedValue(row, "shortDescription"),
-    responsibilities: localizedList(row, "responsibilities"),
-    requirements: localizedList(row, "requirements"),
-    conditions: localizedList(row, "conditions"),
+    title: localizedValue(row.title),
+    city: localizedValue(row.city),
+    salary: localizedValue(row.salary),
+    salaryType: localizedValue(row.salaryType),
+    schedule: localizedValue(row.schedule),
+    housing: localizedValue(row.housing),
+    shortDescription: localizedValue(row.shortDescription),
+    responsibilities: localizedList(row.responsibilities),
+    requirements: localizedList(row.requirements),
+    conditions: localizedList(row.conditions),
   };
 }
 
@@ -104,11 +128,11 @@ export async function readVacancies(clients) {
   if (!clients) return null;
   const response = await clients.sheets.spreadsheets.values.get({
     spreadsheetId: clients.config.spreadsheetId,
-    range: `${clients.config.vacanciesSheetName}!A:Z`,
+    range: `${clients.config.vacanciesSheetName}!A:N`,
   });
-  const [headers = [], ...rows] = response.data.values ?? [];
+  const [, ...rows] = response.data.values ?? [];
   return rows
-    .map((values) => Object.fromEntries(headers.map((header, index) => [header.trim(), values[index] ?? ""])))
+    .map((values) => Object.fromEntries(VACANCY_COLUMNS.map((column, index) => [column, values[index] ?? ""])))
     .filter((row) => row.id)
     .map(vacancyFromSheetRow);
 }
