@@ -249,8 +249,9 @@ const privacyDialog = document.querySelector("#privacy-dialog");
 const detailsDialog = document.querySelector("#details-dialog");
 const applicationForm = document.querySelector("[data-application-form]");
 const formError = document.querySelector("[data-form-error]");
-const formSuccess = document.querySelector("[data-form-success]");
 const applicationJob = document.querySelector("[data-application-job]");
+const applicationToast = document.querySelector("[data-application-toast]");
+let applicationToastTimer;
 
 function t(key, ...args) {
   const value = copy[state.language][key];
@@ -532,8 +533,14 @@ function openApplication(job = null) {
   applicationJob.hidden = !job;
   applicationJob.textContent = job ? `${t("applicationForJob")}: ${localized(job.title)}` : "";
   formError.hidden = true;
-  formSuccess.hidden = true;
+  applicationToast.hidden = true;
+  window.clearTimeout(applicationToastTimer);
   applicationForm.reset();
+  const direction = applicationForm.elements.direction;
+  const availableDirections = new Set(Array.from(direction.options, (option) => option.value));
+  direction.value = job
+    ? availableDirections.has(job.category) ? job.category : "other"
+    : "";
   const submit = applicationForm.querySelector("[data-submit-button]");
   submit.disabled = false;
   submit.textContent = t("submitApplication");
@@ -573,13 +580,22 @@ function renderJobDetails(job) {
 function showFormError(message) {
   formError.textContent = message;
   formError.hidden = false;
-  formError.focus?.();
+  formError.focus({ preventScroll: true });
+  applicationDialog.querySelector(".dialog-panel").scrollTo({ top: 0, behavior: "smooth" });
+}
+
+function showApplicationSuccess(message) {
+  applicationToast.textContent = message;
+  applicationToast.hidden = false;
+  window.clearTimeout(applicationToastTimer);
+  applicationToastTimer = window.setTimeout(() => {
+    applicationToast.hidden = true;
+  }, 6000);
 }
 
 async function submitApplication(event) {
   event.preventDefault();
   formError.hidden = true;
-  formSuccess.hidden = true;
   const data = new FormData(applicationForm);
   const name = String(data.get("name") || "").trim();
   if (!/^[\p{Script=Latin}\p{M}]+(?:[ '-’][\p{Script=Latin}\p{M}]+)*$/u.test(name)) {
@@ -627,7 +643,10 @@ async function submitApplication(event) {
     applicationForm.elements.consent.focus();
     return;
   }
-  if (!applicationForm.reportValidity()) return;
+  if (!applicationForm.reportValidity()) {
+    applicationDialog.querySelector(".dialog-panel").scrollTo({ top: 0, behavior: "smooth" });
+    return;
+  }
   const resume = applicationForm.elements.resume.files[0];
   if (resume && resume.size > 3 * 1024 * 1024) {
     showFormError(t("fileTooLarge"));
@@ -666,12 +685,11 @@ async function submitApplication(event) {
       submit.textContent = t("submitApplication");
       return;
     }
-    formSuccess.textContent = t("applicationSuccess");
-    formSuccess.hidden = false;
     applicationForm.dataset.submitted = "true";
     applicationForm.reset();
-    submit.textContent = t("applicationSuccess");
-    submit.disabled = true;
+    state.selectedJob = null;
+    applicationDialog.close();
+    showApplicationSuccess(t("applicationSuccess"));
   } catch {
     showFormError(t("applicationError"));
     submit.disabled = false;

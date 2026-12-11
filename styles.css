@@ -175,6 +175,7 @@ h1, h2, h3 { color: var(--navy); line-height: 1.16; letter-spacing: -.035em; }
 .form-alert, .form-success { margin-bottom: 16px; padding: 11px 13px; border-radius: 7px; font-size: 12px; }
 .form-alert { border: 1px solid #f2d5d5; background: #fff5f5; color: #973838; }
 .form-success { border: 1px solid #cde8d6; background: #f1fbf4; color: #21663a; }
+.application-toast { position: fixed; z-index: 20; right: 20px; bottom: 20px; left: 20px; width: fit-content; max-width: min(520px, calc(100% - 40px)); margin-inline: auto; padding: 13px 18px; border: 1px solid #cde8d6; border-radius: 9px; background: #f1fbf4; box-shadow: 0 10px 32px rgb(8 17 31 / 18%); color: #21663a; font-size: 13px; }
 .honeypot { position: absolute !important; width: 1px !important; height: 1px !important; padding: 0 !important; overflow: hidden !important; clip: rect(0, 0, 0, 0) !important; white-space: nowrap !important; clip-path: inset(50%) !important; }
 .privacy-dialog { width: min(560px, calc(100% - 24px)); }
 .privacy-dialog .eyebrow { margin-bottom: 10px; }
@@ -203,6 +204,10 @@ h1, h2, h3 { color: var(--navy); line-height: 1.16; letter-spacing: -.035em; }
   .filter-reset { justify-self: start; }
   .footer-main { grid-template-columns: 1.3fr 1fr 1fr; }
   .footer-privacy { grid-column: 2 / -1; }
+}
+
+@media (max-width: 850px) {
+  .job-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 700px) {

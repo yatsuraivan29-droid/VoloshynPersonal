@@ -89,8 +89,7 @@
           <p data-i18n="applicationIntro">Заповни форму, і ми зможемо розглянути твою кандидатуру.</p>
         </div>
         <div class="application-job" data-application-job hidden></div>
-        <div class="form-alert" role="alert" data-form-error hidden></div>
-        <div class="form-success" role="status" data-form-success hidden></div>
+        <div class="form-alert" role="alert" data-form-error tabindex="-1" hidden></div>
         <form data-application-form enctype="multipart/form-data" novalidate>
           <input class="honeypot" type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
           <div class="form-grid">
@@ -143,6 +142,7 @@
         </form>
       </div>
     </dialog>
+    <div class="application-toast" role="status" aria-live="polite" data-application-toast hidden></div>
 
     <dialog class="dialog privacy-dialog" id="privacy-dialog" aria-labelledby="privacy-title">
       <div class="dialog-panel">
