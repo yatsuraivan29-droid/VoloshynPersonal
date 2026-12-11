@@ -92,10 +92,14 @@ const copy = {
     privacyHint: "Заявку буде надіслано для розгляду вашої кандидатури. Персональні дані обробляються відповідно до повідомлення про конфіденційність.",
     applicationSuccess: "Дякуємо! Заявку успішно збережено.",
     applicationError: "Не вдалося зберегти заявку. Перевір з’єднання та спробуй ще раз.",
+    invalidName: "Введіть ім'я та прізвище латинськими літерами.",
+    invalidPhone: "Введіть коректний номер телефону.",
     invalidEmail: "Перевір правильність email.",
+    invalidComment: "Коментар має містити не більше 2000 символів.",
     fileTooLarge: "Файл завеликий. Максимальний розмір — 3 МБ.",
     invalidFile: "Додай резюме у форматі PDF або DOCX.",
     consentRequired: "Підтверди ознайомлення з повідомленням про обробку персональних даних.",
+    invalidConsent: "Підтверди згоду на обробку персональних даних.",
     invalidSubmission: "Перевір обов’язкові поля та спробуй ще раз.",
     vacancyUnavailable: "Ця вакансія вже неактуальна. Онови сторінку та обери іншу.",
     rateLimited: "Забагато спроб. Зачекай трохи й спробуй ще раз.",
@@ -203,10 +207,14 @@ const copy = {
     privacyHint: "Žiadosť bude odoslaná na posúdenie vášho profilu. Osobné údaje sa spracúvajú podľa oznámenia o ochrane súkromia.",
     applicationSuccess: "Ďakujeme! Vaša žiadosť bola úspešne uložená.",
     applicationError: "Žiadosť sa nepodarilo uložiť. Skontrolujte pripojenie a skúste to znova.",
+    invalidName: "Zadajte meno a priezvisko latinkou.",
+    invalidPhone: "Zadajte platné telefónne číslo.",
     invalidEmail: "Skontrolujte, či je e-mailová adresa správna.",
+    invalidComment: "Poznámka môže obsahovať najviac 2000 znakov.",
     fileTooLarge: "Súbor je príliš veľký. Maximálna veľkosť je 3 MB.",
     invalidFile: "Priložte životopis vo formáte PDF alebo DOCX.",
     consentRequired: "Potvrďte, že ste sa oboznámili s informáciami o spracúvaní osobných údajov.",
+    invalidConsent: "Potvrďte súhlas so spracovaním osobných údajov.",
     invalidSubmission: "Skontrolujte povinné polia a skúste to znova.",
     vacancyUnavailable: "Táto pracovná ponuka už nie je aktuálna. Obnovte stránku a vyberte inú.",
     rateLimited: "Príliš veľa pokusov. Chvíľu počkajte a skúste to znova.",
@@ -572,14 +580,54 @@ async function submitApplication(event) {
   event.preventDefault();
   formError.hidden = true;
   formSuccess.hidden = true;
-  if (!applicationForm.reportValidity()) return;
   const data = new FormData(applicationForm);
+  const name = String(data.get("name") || "").trim();
+  if (!/^[\p{Script=Latin}\p{M}]+(?:[ '-’][\p{Script=Latin}\p{M}]+)*$/u.test(name)) {
+    showFormError(t("invalidName"));
+    applicationForm.elements.name.focus();
+    return;
+  }
+  const phone = String(data.get("phone") || "").trim();
+  const phoneDigits = (phone.match(/[0-9]/g) || []).length;
+  let parenthesisDepth = 0;
+  let validParentheses = true;
+  for (const character of phone) {
+    if (character === "(") {
+      if (parenthesisDepth !== 0) validParentheses = false;
+      parenthesisDepth += 1;
+    } else if (character === ")") {
+      if (parenthesisDepth !== 1) validParentheses = false;
+      parenthesisDepth -= 1;
+    }
+  }
+  if (
+    !/^(?:\+|\(\+)?[0-9\s().-]+$/u.test(phone)
+    || phoneDigits < 7
+    || phoneDigits > 18
+    || parenthesisDepth !== 0
+    || !validParentheses
+  ) {
+    showFormError(t("invalidPhone"));
+    applicationForm.elements.phone.focus();
+    return;
+  }
   const email = String(data.get("email") || "").trim();
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     showFormError(t("invalidEmail"));
     applicationForm.elements.email.focus();
     return;
   }
+  if (String(data.get("comment") || "").length > 2000) {
+    showFormError(t("invalidComment"));
+    applicationForm.elements.comment.focus();
+    return;
+  }
+  if (!applicationForm.elements.consent.checked) {
+    showFormError(t("invalidConsent"));
+    applicationForm.elements.consent.focus();
+    return;
+  }
+  if (!applicationForm.reportValidity()) return;
   const resume = applicationForm.elements.resume.files[0];
   if (resume && resume.size > 3 * 1024 * 1024) {
     showFormError(t("fileTooLarge"));
@@ -589,11 +637,6 @@ async function submitApplication(event) {
     showFormError(t("invalidFile"));
     return;
   }
-  if (!applicationForm.elements.consent.checked) {
-    showFormError(t("consentRequired"));
-    applicationForm.elements.consent.focus();
-    return;
-  }
   data.set("vacancy_id", state.selectedJob?.id || "");
   data.set("language", state.language);
   data.set("consent", "true");
@@ -601,6 +644,11 @@ async function submitApplication(event) {
   submit.disabled = true;
   submit.textContent = t("submitting");
   const serverErrors = {
+    invalid_name: "invalidName",
+    invalid_phone: "invalidPhone",
+    invalid_email: "invalidEmail",
+    invalid_comment: "invalidComment",
+    invalid_consent: "invalidConsent",
     invalid_submission: "invalidSubmission",
     invalid_file: "invalidFile",
     vacancy_unavailable: "vacancyUnavailable",
@@ -613,7 +661,10 @@ async function submitApplication(event) {
     const result = await response.json().catch(() => ({}));
     if (!response.ok || result.saved !== true) {
       const errorKey = response.status === 429 ? "rateLimited" : serverErrors[result.error];
-      throw new Error(errorKey ? t(errorKey) : t("applicationError"));
+      showFormError(t(errorKey || "applicationError"));
+      submit.disabled = false;
+      submit.textContent = t("submitApplication");
+      return;
     }
     formSuccess.textContent = t("applicationSuccess");
     formSuccess.hidden = false;
@@ -621,8 +672,8 @@ async function submitApplication(event) {
     applicationForm.reset();
     submit.textContent = t("applicationSuccess");
     submit.disabled = true;
-  } catch (error) {
-    showFormError(error.message || t("applicationError"));
+  } catch {
+    showFormError(t("applicationError"));
     submit.disabled = false;
     submit.textContent = t("submitApplication");
   }

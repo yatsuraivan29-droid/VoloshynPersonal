@@ -28,11 +28,17 @@ function getResumeStore() {
   return getStore(RESUMES_STORE, { region: BLOBS_REGION, consistency: "strong" });
 }
 
+function safeErrorStatus(error) {
+  const status = Number(error?.response?.status ?? error?.status);
+  return Number.isInteger(status) && status >= 400 && status <= 599 ? status : undefined;
+}
+
 export function createApplicationsHandler({
   applicationStore = getApplicationStore,
   resumeStore = getResumeStore,
   activeJobs,
-  googleClients = createGoogleClients(),
+  googleClients,
+  googleClientFactory = createGoogleClients,
   googleUploadResume = uploadResume,
   googleAppendCandidate = appendCandidate,
   googleDeleteDriveFile = deleteDriveFile,
@@ -44,10 +50,14 @@ export function createApplicationsHandler({
     if (request.method !== "POST") {
       return jsonResponse(405, { error: "method_not_allowed" });
     }
+    let stage = "rate_limit";
+    let failedStage;
+    let clients = googleClients;
     try {
       if (!checkRateLimit(request)) {
         return jsonResponse(429, { error: "rate_limited" });
       }
+      stage = "origin_validation";
       const requestUrl = new URL(request.url);
       const origin = request.headers.get("origin");
       if (origin) {
@@ -61,19 +71,27 @@ export function createApplicationsHandler({
           throw new RequestError(403, "origin_rejected");
         }
       }
+      stage = "form_parsing";
       const { fields, resume } = await parseApplicationForm(request);
       if ((fields.get("website") ?? "").trim()) {
         throw new RequestError(400, "invalid_submission");
       }
+      if (clients === undefined) {
+        stage = "google_configuration";
+        clients = googleClientFactory();
+      }
       let availableJobs;
       if (activeJobs) {
+        stage = "vacancy_validation";
         availableJobs = await activeJobs();
-      } else if (googleClients) {
-        const googleJobs = await readVacancies(googleClients);
+      } else if (clients) {
+        stage = "google_sheets_vacancies";
+        const googleJobs = await readVacancies(clients);
         availableJobs = googleJobs ? getActiveJobs(Date.now(), googleJobs) : getActiveJobs();
       } else {
         availableJobs = getActiveJobs();
       }
+      stage = "form_validation";
       const validated = validateSubmission(fields, resume, availableJobs);
       const submittedAt = clock().toISOString();
       const applicationId = createId();
@@ -99,6 +117,7 @@ export function createApplicationsHandler({
       let uploadedResume = null;
       try {
         if (storedResumeKey && resume) {
+          stage = "netlify_blobs_resume_write";
           const contentType = validated.resumeExtension === ".pdf"
             ? "application/pdf"
             : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -113,6 +132,7 @@ export function createApplicationsHandler({
           if (!result.modified) throw new Error("Resume blob key already exists.");
           resumeWasStored = true;
         }
+        stage = "netlify_blobs_application_write";
         const result = await applicationStore().setJSON(recordKey(applicationId), record, {
           onlyIfNew: true,
           metadata: { applicationId, submittedAt },
@@ -120,9 +140,10 @@ export function createApplicationsHandler({
         if (!result.modified) throw new Error("Application blob key already exists.");
         applicationWasStored = true;
 
-        if (googleClients) {
+        if (clients) {
           if (resume) {
-            uploadedResume = await googleUploadResume(googleClients, {
+            stage = "google_drive_upload";
+            uploadedResume = await googleUploadResume(clients, {
               applicationId,
               name: resume.name,
               bytes: resume.bytes,
@@ -131,7 +152,8 @@ export function createApplicationsHandler({
                 : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             });
           }
-          await googleAppendCandidate(googleClients, {
+          stage = "google_sheets_candidate_append";
+          await googleAppendCandidate(clients, {
             id: applicationId,
             submittedAt,
             name: validated.name,
@@ -148,25 +170,26 @@ export function createApplicationsHandler({
           });
         }
       } catch (error) {
+        failedStage = stage;
         if (uploadedResume?.id) {
           try {
-            await googleDeleteDriveFile(googleClients, uploadedResume.id);
-          } catch (cleanupError) {
-            console.error(`Unable to delete incomplete Google Drive resume ${uploadedResume.id}.`, cleanupError);
+            await googleDeleteDriveFile(clients, uploadedResume.id);
+          } catch {
+            console.error("Application cleanup failed.", { stage: "google_drive_cleanup" });
           }
         }
         if (resumeWasStored && storedResumeKey) {
           try {
             await resumeStore().delete(storedResumeKey);
-          } catch (cleanupError) {
-            console.error(`Unable to remove incomplete resume blob for application ${applicationId}.`, cleanupError);
+          } catch {
+            console.error("Application cleanup failed.", { stage: "netlify_blobs_resume_cleanup" });
           }
         }
         if (applicationWasStored) {
           try {
             await applicationStore().delete(recordKey(applicationId));
-          } catch (cleanupError) {
-            console.error(`Unable to remove incomplete application blob for application ${applicationId}.`, cleanupError);
+          } catch {
+            console.error("Application cleanup failed.", { stage: "netlify_blobs_application_cleanup" });
           }
         }
         throw error;
@@ -176,7 +199,10 @@ export function createApplicationsHandler({
       if (error instanceof RequestError) {
         return jsonResponse(error.status, { error: error.code });
       }
-      console.error("Unable to save application to Netlify Blobs.", error);
+      console.error("Application submission failed.", {
+        stage: failedStage ?? stage,
+        ...(safeErrorStatus(error) ? { upstreamStatus: safeErrorStatus(error) } : {}),
+      });
       return jsonResponse(500, { error: "save_failed" });
     }
   };

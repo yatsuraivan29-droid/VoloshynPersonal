@@ -206,28 +206,67 @@ export function validateResume(filename, payload) {
   return validateDocx(payload);
 }
 
+function validName(value) {
+  return /^[\p{Script=Latin}\p{M}]+(?:[ '-’][\p{Script=Latin}\p{M}]+)*$/u.test(value);
+}
+
+function validPhone(value) {
+  if (!/^(?:\+|\(\+)?[0-9\s().-]+$/u.test(value)) return false;
+  const digitCount = (value.match(/[0-9]/g) ?? []).length;
+  if (digitCount < 7 || digitCount > 18) return false;
+
+  let parenthesisDepth = 0;
+  for (const character of value) {
+    if (character === "(") {
+      if (parenthesisDepth !== 0) return false;
+      parenthesisDepth += 1;
+    } else if (character === ")") {
+      if (parenthesisDepth !== 1) return false;
+      parenthesisDepth -= 1;
+    }
+  }
+  return parenthesisDepth === 0;
+}
+
+function validEmail(value) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(value);
+}
+
 export function validateSubmission(fields, resume, activeJobs = getActiveJobs()) {
-  const name = cleanText(fields.get("name") ?? "", 120);
-  const phone = cleanText(fields.get("phone") ?? "", 30);
-  const email = cleanText(fields.get("email") ?? "", 254);
-  const comment = cleanText(fields.get("comment") ?? "", 2000);
+  const rawName = fields.get("name") ?? "";
+  const rawPhone = fields.get("phone") ?? "";
+  const rawEmail = fields.get("email") ?? "";
+  const rawComment = fields.get("comment") ?? "";
+  const nameLength = Array.from(rawName).length;
+  const phoneLength = Array.from(rawPhone).length;
+  const emailLength = Array.from(rawEmail).length;
+  const commentLength = Array.from(rawComment).length;
+
+  if (commentLength > 2000) throw new RequestError(400, "invalid_comment");
+  if (nameLength > 120 || phoneLength > 30 || emailLength > 254) {
+    throw new RequestError(400, "invalid_submission");
+  }
+
+  const name = cleanText(rawName, 120);
+  const phone = cleanText(rawPhone, 30);
+  const email = cleanText(rawEmail, 254);
+  const comment = cleanText(rawComment, 2000);
   const direction = (fields.get("direction") ?? "").trim();
   const vacancyId = (fields.get("vacancy_id") ?? "").trim();
-  const digits = phone.match(/\p{Decimal_Number}/gu) ?? [];
 
-  if (name.length < 2 || digits.length < 7 || digits.length > 18) {
+  if (name.length < 2 || !validName(name)) {
+    throw new RequestError(400, "invalid_name");
+  }
+  if (!validPhone(phone)) {
+    throw new RequestError(400, "invalid_phone");
+  }
+  if (email && !validEmail(email)) {
+    throw new RequestError(400, "invalid_email");
+  }
+  if (!allowedDirections.has(direction) || vacancyId.length > 128) {
     throw new RequestError(400, "invalid_submission");
   }
-  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(email)) {
-    throw new RequestError(400, "invalid_submission");
-  }
-  if (
-    !allowedDirections.has(direction)
-    || vacancyId.length > 128
-    || fields.get("consent") !== "true"
-  ) {
-    throw new RequestError(400, "invalid_submission");
-  }
+  if (fields.get("consent") !== "true") throw new RequestError(400, "invalid_consent");
   if (vacancyId && !activeJobs.some((job) => job.id === vacancyId)) {
     throw new RequestError(400, "vacancy_unavailable");
   }

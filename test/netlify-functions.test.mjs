@@ -9,6 +9,7 @@ import {
   getActiveJobs,
   getPublicConfig,
   validateResume,
+  validateSubmission,
 } from "../netlify/lib/functions-shared.mjs";
 import { createApplicationsHandler } from "../netlify/functions/applications.mjs";
 import { createJobsHandler } from "../netlify/functions/jobs.mjs";
@@ -71,7 +72,7 @@ function makeHandler({ applications = createMemoryStore(), resumes = createMemor
 function makeForm(overrides = {}, resume) {
   const form = new FormData();
   const fields = {
-    name: "Марія Коваленко",
+    name: "Maria Kovalenko",
     phone: "+421 900 123 456",
     email: "maria@example.com",
     direction: "production",
@@ -177,6 +178,36 @@ test("PDF and DOCX signatures are validated and the resume limit is 3 MiB", () =
   });
 });
 
+test("submission validation accepts Latin names and multilingual comments", () => {
+  const validFields = {
+    name: "John O'Connor",
+    phone: "+421 (900) 123-456",
+    email: "john@example.com",
+    direction: "production",
+    comment: "",
+    vacancy_id: "current-offer",
+    consent: "true",
+  };
+  const validate = (overrides = {}) => validateSubmission(
+    new Map(Object.entries({ ...validFields, ...overrides })),
+    null,
+    activeJobs,
+  );
+
+  assert.equal(validate().name, "John O'Connor");
+  assert.equal(validate({ name: "Ľudovít Štúr" }).name, "Ľudovít Štúr");
+  assert.equal(validate({ phone: "(+421) 900 123-456" }).phone, "(+421) 900 123-456");
+  assert.equal(validate({ comment: "Маю досвід роботи та готовий до переїзду." }).comment,
+    "Маю досвід роботи та готовий до переїзду.");
+  assert.equal(validate({ comment: "Mám pracovné skúsenosti a môžem nastúpiť." }).comment,
+    "Mám pracovné skúsenosti a môžem nastúpiť.");
+
+  assert.throws(() => validate({ name: "Марія Коваленко" }), (error) => error.code === "invalid_name");
+  assert.throws(() => validate({ phone: "+421 abc 123" }), (error) => error.code === "invalid_phone");
+  assert.throws(() => validate({ phone: "+421 (900 123-456" }), (error) => error.code === "invalid_phone");
+  assert.throws(() => validate({ email: "not-an-email" }), (error) => error.code === "invalid_email");
+});
+
 test("a valid application and resume return success only after both blobs are saved", async () => {
   const { handler, applications, resumes } = makeHandler();
   const response = await handler(postRequest(
@@ -187,7 +218,7 @@ test("a valid application and resume return success only after both blobs are sa
   assert.equal(applications.entries.size, 1);
   assert.equal(resumes.entries.size, 1);
   const record = JSON.parse([...applications.entries.values()][0].toString("utf8"));
-  assert.equal(record.name, "Марія Коваленко");
+  assert.equal(record.name, "Maria Kovalenko");
   assert.equal(record.resumeKey, `resumes/${applicationId}.pdf`);
   assert.equal(record.consentAt, "2025-01-02T03:04:05.000Z");
   assert.deepEqual([...resumes.entries.values()][0], Buffer.from("%PDF-1.7\nresume"));
@@ -217,9 +248,10 @@ test("failed application persistence rolls back the stored resume and never repo
 test("honeypot, missing consent, stale vacancies, and foreign origins are rejected", async () => {
   for (const { fields, origin, status, code } of [
     { fields: { website: "bot" }, status: 400, code: "invalid_submission" },
-    { fields: { consent: "false" }, status: 400, code: "invalid_submission" },
+    { fields: { consent: "false" }, status: 400, code: "invalid_consent" },
     { fields: { vacancy_id: "closed" }, status: 400, code: "vacancy_unavailable" },
-    { fields: { phone: "no phone digits" }, status: 400, code: "invalid_submission" },
+    { fields: { phone: "no phone digits" }, status: 400, code: "invalid_phone" },
+    { fields: { name: "Марія Коваленко" }, status: 400, code: "invalid_name" },
     { fields: {}, origin: "https://other.test", status: 403, code: "origin_rejected" },
   ]) {
     const { handler, applications, resumes } = makeHandler();
@@ -502,6 +534,7 @@ test("Google application mocks write a PDF candidate and remove Drive file on Sh
 
   const failedApplications = createMemoryStore();
   const failedResumes = createMemoryStore();
+  const loggedErrors = [];
   const failedHandler = createApplicationsHandler({
     applicationStore: () => failedApplications,
     resumeStore: () => failedResumes,
@@ -517,7 +550,7 @@ test("Google application mocks write a PDF candidate and remove Drive file on Sh
     },
     createId: () => applicationId,
   });
-  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "error", (...args) => loggedErrors.push(args));
   const failed = await failedHandler(postRequest(
     makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
   ));
@@ -525,6 +558,9 @@ test("Google application mocks write a PDF candidate and remove Drive file on Sh
   assert.equal(deletedFileId, "file-id");
   assert.equal(failedApplications.entries.size, 0);
   assert.equal(failedResumes.entries.size, 0);
+  const serializedLog = JSON.stringify(loggedErrors);
+  assert.match(serializedLog, /google_sheets_candidate_append/u);
+  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|mock sheets failure|resume\.pdf/u);
 });
 
 test("application rate limit rejects repeated direct Function calls", () => {
@@ -578,6 +614,7 @@ test("DOCX and no-resume applications are written without public Drive access", 
 test("Google Drive upload failure removes temporary Blobs and reports save failure", async (t) => {
   const applications = createMemoryStore();
   const resumes = createMemoryStore();
+  const loggedErrors = [];
   const handler = createApplicationsHandler({
     applicationStore: () => applications,
     resumeStore: () => resumes,
@@ -589,7 +626,7 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
     },
     createId: () => applicationId,
   });
-  t.mock.method(console, "error", () => {});
+  t.mock.method(console, "error", (...args) => loggedErrors.push(args));
   const response = await handler(postRequest(
     makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
   ));
@@ -597,4 +634,27 @@ test("Google Drive upload failure removes temporary Blobs and reports save failu
   assert.deepEqual(await response.json(), { error: "save_failed" });
   assert.equal(applications.entries.size, 0);
   assert.equal(resumes.entries.size, 0);
+  const serializedLog = JSON.stringify(loggedErrors);
+  assert.match(serializedLog, /google_drive_upload/u);
+  assert.doesNotMatch(serializedLog, /Maria|maria@example\.com|mock drive failure|resume\.pdf/u);
+});
+
+test("Google configuration failures are logged by stage without leaking error text", async (t) => {
+  const loggedErrors = [];
+  const handler = createApplicationsHandler({
+    applicationStore: () => createMemoryStore(),
+    resumeStore: () => createMemoryStore(),
+    googleClientFactory: () => {
+      throw new Error("private key configuration details");
+    },
+    activeJobs: () => activeJobs,
+    checkRateLimit: () => true,
+  });
+  t.mock.method(console, "error", (...args) => loggedErrors.push(args));
+  const response = await handler(postRequest(makeForm()));
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "save_failed" });
+  const serializedLog = JSON.stringify(loggedErrors);
+  assert.match(serializedLog, /google_configuration/u);
+  assert.doesNotMatch(serializedLog, /private key configuration details|Maria|maria@example\.com/u);
 });
