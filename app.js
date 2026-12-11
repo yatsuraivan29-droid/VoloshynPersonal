@@ -595,6 +595,7 @@ async function submitApplication(event) {
     return;
   }
   data.set("vacancy_id", state.selectedJob?.id || "");
+  data.set("language", state.language);
   data.set("consent", "true");
   const submit = applicationForm.querySelector("[data-submit-button]");
   submit.disabled = true;

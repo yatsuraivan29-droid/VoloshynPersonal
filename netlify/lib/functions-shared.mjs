@@ -7,6 +7,29 @@ export const APPLICATIONS_STORE = "vp-applications";
 export const RESUMES_STORE = "vp-resumes";
 export const BLOBS_REGION = "eu-central-1";
 
+const applicationRateLimits = new Map();
+export const APPLICATION_RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+export const APPLICATION_RATE_LIMIT_MAX = 5;
+
+export function getClientIp(request) {
+  return request.headers.get("x-nf-client-connection-ip")
+    ?? request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
+    ?? "unknown";
+}
+
+export function checkApplicationRateLimit(request, now = Date.now()) {
+  const key = getClientIp(request);
+  const cutoff = now - APPLICATION_RATE_LIMIT_WINDOW_MS;
+  const timestamps = (applicationRateLimits.get(key) ?? []).filter((timestamp) => timestamp > cutoff);
+  if (timestamps.length >= APPLICATION_RATE_LIMIT_MAX) {
+    applicationRateLimits.set(key, timestamps);
+    return false;
+  }
+  timestamps.push(now);
+  applicationRateLimits.set(key, timestamps);
+  return true;
+}
+
 const allowedDirections = new Set([
   "",
   "production",

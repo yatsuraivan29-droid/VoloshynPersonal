@@ -11,6 +11,18 @@ import {
   validateResume,
 } from "../netlify/lib/functions-shared.mjs";
 import { createApplicationsHandler } from "../netlify/functions/applications.mjs";
+import { createJobsHandler } from "../netlify/functions/jobs.mjs";
+import {
+  appendCandidate,
+  deleteDriveFile,
+  uploadResume,
+  vacancyFromSheetRow,
+  getGoogleConfig,
+} from "../netlify/lib/google.mjs";
+import {
+  APPLICATION_RATE_LIMIT_MAX,
+  checkApplicationRateLimit,
+} from "../netlify/lib/functions-shared.mjs";
 
 const activeJobs = [{ id: "current-offer" }];
 const applicationId = "0123456789abcdef0123456789abcdef";
@@ -47,6 +59,8 @@ function makeHandler({ applications = createMemoryStore(), resumes = createMemor
     applicationStore: () => applications,
     resumeStore: () => resumes,
     activeJobs: () => activeJobs,
+    googleClients: null,
+    checkRateLimit: () => true,
     createId: () => applicationId,
     clock: () => new Date("2025-01-02T03:04:05.000Z"),
   });
@@ -246,4 +260,290 @@ test("the endpoint rejects resumes over 3 MiB", async () => {
 test("store names target site-wide records and resumes", () => {
   assert.equal(APPLICATIONS_STORE, "vp-applications");
   assert.equal(RESUMES_STORE, "vp-resumes");
+});
+
+test("Google vacancy rows are mapped to the frontend shape", () => {
+  const vacancy = vacancyFromSheetRow({
+    id: "job-1",
+    active: "TRUE",
+    expiresAt: "2027-12-31",
+    category: "production",
+    title_ua: "Оператор",
+    title_sk: "Operátor",
+    city_ua: "Братислава",
+    city_sk: "Bratislava",
+    salary_ua: "1200",
+    salary_sk: "1200",
+    salaryType_ua: "на місяць",
+    salaryType_sk: "mesačne",
+    schedule_ua: "Денна зміна",
+    schedule_sk: "Denná smena",
+    housing_ua: "Житло",
+    housing_sk: "Ubytovanie",
+    shortDescription_ua: "Короткий опис",
+    shortDescription_sk: "Stručný opis",
+    responsibilities_ua: "Перше\n\nДруге",
+    responsibilities_sk: "Prvá\nDruhá",
+    requirements_ua: "Досвід\n",
+    requirements_sk: "Skúsenosti",
+    conditions_ua: "Оплата\nСтраховка",
+    conditions_sk: "Výplata\nPoistenie",
+  });
+  assert.equal(vacancy.id, "job-1");
+  assert.equal(vacancy.active, true);
+  assert.equal(vacancy.category, "production");
+  assert.deepEqual(vacancy.title, { ua: "Оператор", sk: "Operátor" });
+  assert.deepEqual(vacancy.city, { ua: "Братислава", sk: "Bratislava" });
+  assert.deepEqual(vacancy.responsibilities, {
+    ua: ["Перше", "Друге"],
+    sk: ["Prvá", "Druhá"],
+  });
+  assert.deepEqual(vacancy.requirements, { ua: ["Досвід"], sk: ["Skúsenosti"] });
+  assert.deepEqual(vacancy.conditions, {
+    ua: ["Оплата", "Страховка"],
+    sk: ["Výplata", "Poistenie"],
+  });
+});
+
+test("jobs handler reads and filters vacancies from the Google client", async () => {
+  const googleClients = { configured: true };
+  const handler = createJobsHandler({
+    googleClients,
+    now: () => Date.parse("2025-01-01T00:00:00Z"),
+    readJobs: async (clients) => {
+      assert.equal(clients, googleClients);
+      return [
+        { id: "active", active: true },
+        { id: "expired", active: true, expiresAt: "2024-12-31T00:00:00Z" },
+        { id: "inactive", active: false },
+      ];
+    },
+  });
+  const response = await handler(new Request("https://site.test/api/jobs"));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).map((job) => job.id), ["active"]);
+});
+
+test("Google credentials support escaped private-key newlines without exposing credentials", () => {
+  const config = getGoogleConfig({
+    GOOGLE_SERVICE_ACCOUNT_JSON: JSON.stringify({
+      client_email: "test@example.iam.gserviceaccount.com",
+      private_key: "line-one\\nline-two",
+    }),
+    GOOGLE_SPREADSHEET_ID: "sheet-id",
+  });
+  assert.equal(config.configured, true);
+  assert.equal(config.credentials.private_key, "line-one\nline-two");
+  assert.equal(config.spreadsheetId, "sheet-id");
+});
+
+test("Drive resume upload stays private and targets the CV folder", async () => {
+  let createArgs;
+  const clients = {
+    config: { cvFolderId: "cv-folder-id" },
+    drive: {
+      files: {
+        async create(args) {
+          createArgs = args;
+          return { data: { id: "file-id", name: "application-id.pdf", webViewLink: "https://drive.test/file" } };
+        },
+      },
+    },
+  };
+  const result = await uploadResume(clients, {
+    applicationId: "application-id",
+    name: "resume.pdf",
+    bytes: Buffer.from("%PDF"),
+    contentType: "application/pdf",
+  });
+  assert.equal(result.id, "file-id");
+  assert.equal(createArgs.requestBody.parents[0], "cv-folder-id");
+  assert.equal(createArgs.requestBody.name, "application-id.pdf");
+  assert.equal(createArgs.requestBody.mimeType, "application/pdf");
+  assert.equal(createArgs.requestBody.permissions, undefined);
+});
+
+test("Candidate append writes all fields to the configured sheet", async () => {
+  let appendArgs;
+  const clients = {
+    config: { spreadsheetId: "sheet-id", candidatesSheetName: "Candidates" },
+    sheets: {
+      spreadsheets: {
+        values: {
+          async append(args) {
+            appendArgs = args;
+          },
+        },
+      },
+    },
+  };
+  await appendCandidate(clients, {
+    id: "application-id",
+    submittedAt: "2025-01-02T03:04:05Z",
+    name: "Test Candidate",
+    phone: "+421 900",
+    email: "test@example.com",
+    comment: "Test comment",
+    desiredDirection: "production",
+    vacancyId: "job-1",
+    resumeFileId: "file-id",
+    resumeLink: "https://drive.test/file",
+    consentAt: "2025-01-02T03:04:05Z",
+    language: "ua",
+    status: "new",
+  });
+  assert.equal(appendArgs.spreadsheetId, "sheet-id");
+  assert.equal(appendArgs.range, "Candidates!A:M");
+  assert.deepEqual(appendArgs.requestBody.values[0], [
+    "application-id",
+    "2025-01-02T03:04:05Z",
+    "Test Candidate",
+    "+421 900",
+    "test@example.com",
+    "Test comment",
+    "production",
+    "job-1",
+    "file-id",
+    "https://drive.test/file",
+    "2025-01-02T03:04:05Z",
+    "ua",
+    "new",
+  ]);
+});
+
+test("Google application mocks write a PDF candidate and remove Drive file on Sheets failure", async (t) => {
+  const applications = createMemoryStore();
+  const resumes = createMemoryStore();
+  let candidate;
+  let deletedFileId;
+  const googleClients = { configured: true };
+  const handler = createApplicationsHandler({
+    applicationStore: () => applications,
+    resumeStore: () => resumes,
+    googleClients,
+    activeJobs: () => activeJobs,
+    checkRateLimit: () => true,
+    googleUploadResume: async (clients, payload) => {
+      assert.equal(clients, googleClients);
+      assert.equal(payload.applicationId, applicationId);
+      return { id: "file-id", name: "application.pdf", link: "https://drive.test/file" };
+    },
+    googleAppendCandidate: async (clients, payload) => {
+      assert.equal(clients, googleClients);
+      candidate = payload;
+    },
+    googleDeleteDriveFile: async (clients, fileId) => {
+      assert.equal(clients, googleClients);
+      deletedFileId = fileId;
+    },
+    createId: () => applicationId,
+    clock: () => new Date("2025-01-02T03:04:05.000Z"),
+  });
+  const success = await handler(postRequest(
+    makeForm({ language: "sk" }, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
+  ));
+  assert.equal(success.status, 201);
+  assert.equal(candidate.resumeFileId, "file-id");
+  assert.equal(candidate.resumeLink, "https://drive.test/file");
+  assert.equal(candidate.status, "new");
+  assert.equal(candidate.language, "sk");
+  assert.equal(deletedFileId, undefined);
+
+  const failedApplications = createMemoryStore();
+  const failedResumes = createMemoryStore();
+  const failedHandler = createApplicationsHandler({
+    applicationStore: () => failedApplications,
+    resumeStore: () => failedResumes,
+    googleClients,
+    activeJobs: () => activeJobs,
+    checkRateLimit: () => true,
+    googleUploadResume: async () => ({ id: "file-id", name: "application.pdf", link: "https://drive.test/file" }),
+    googleAppendCandidate: async () => {
+      throw new Error("mock sheets failure");
+    },
+    googleDeleteDriveFile: async (clients, fileId) => {
+      deletedFileId = fileId;
+    },
+    createId: () => applicationId,
+  });
+  t.mock.method(console, "error", () => {});
+  const failed = await failedHandler(postRequest(
+    makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
+  ));
+  assert.equal(failed.status, 500);
+  assert.equal(deletedFileId, "file-id");
+  assert.equal(failedApplications.entries.size, 0);
+  assert.equal(failedResumes.entries.size, 0);
+});
+
+test("application rate limit rejects repeated direct Function calls", () => {
+  const request = new Request("https://site.test/.netlify/functions/applications", {
+    headers: { "x-nf-client-connection-ip": "rate-limit-test-ip" },
+  });
+  for (let index = 0; index < APPLICATION_RATE_LIMIT_MAX; index += 1) {
+    assert.equal(checkApplicationRateLimit(request), true);
+  }
+  assert.equal(checkApplicationRateLimit(request), false);
+});
+
+test("DOCX and no-resume applications are written without public Drive access", async () => {
+  const docx = createDocx([
+    ["[Content_Types].xml", "<Types/>"],
+    ["word/document.xml", "<document/>"],
+  ]);
+  for (const resume of [
+    null,
+    { name: "resume.docx", bytes: docx },
+  ]) {
+    const applications = createMemoryStore();
+    const resumes = createMemoryStore();
+    let candidate;
+    let uploadCalled = false;
+    const googleClients = { configured: true };
+    const handler = createApplicationsHandler({
+      applicationStore: () => applications,
+      resumeStore: () => resumes,
+      googleClients,
+      activeJobs: () => activeJobs,
+      checkRateLimit: () => true,
+      googleUploadResume: async () => {
+        uploadCalled = true;
+        return { id: "private-file-id", name: "application.docx", link: "https://drive.test/private" };
+      },
+      googleAppendCandidate: async (clients, payload) => {
+        candidate = payload;
+      },
+      createId: () => applicationId,
+    });
+    const response = await handler(postRequest(makeForm({}, resume)));
+    assert.equal(response.status, 201);
+    assert.equal(candidate.status, "new");
+    assert.equal(candidate.resumeFileId, resume ? "private-file-id" : "");
+    assert.equal(candidate.resumeLink, resume ? "https://drive.test/private" : "");
+    assert.equal(uploadCalled, Boolean(resume));
+  }
+});
+
+test("Google Drive upload failure removes temporary Blobs and reports save failure", async (t) => {
+  const applications = createMemoryStore();
+  const resumes = createMemoryStore();
+  const handler = createApplicationsHandler({
+    applicationStore: () => applications,
+    resumeStore: () => resumes,
+    googleClients: { configured: true },
+    activeJobs: () => activeJobs,
+    checkRateLimit: () => true,
+    googleUploadResume: async () => {
+      throw new Error("mock drive failure");
+    },
+    createId: () => applicationId,
+  });
+  t.mock.method(console, "error", () => {});
+  const response = await handler(postRequest(
+    makeForm({}, { name: "resume.pdf", bytes: Buffer.from("%PDF-1.7\nresume") }),
+  ));
+  assert.equal(response.status, 500);
+  assert.deepEqual(await response.json(), { error: "save_failed" });
+  assert.equal(applications.entries.size, 0);
+  assert.equal(resumes.entries.size, 0);
 });
