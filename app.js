@@ -552,7 +552,7 @@ function renderJobDetails(job) {
     ? `<section class="details-section"><h3>${escapeHTML(t(heading))}</h3><ul>${values.map((value) => `<li>${escapeHTML(value)}</li>`).join("")}</ul></section>`
     : "").join("");
   const description = localized(job.shortDescription);
-  document.querySelector("[data-job-details]").innerHTML = `
+  detailsDialog.querySelector("[data-job-details]").innerHTML = `
     <span class="job-category">${escapeHTML(categoryLabel(job.category))}</span>
     <h2 id="details-title">${escapeHTML(localized(job.title))}</h2>
     ${basics ? `<div class="job-meta">${basics}</div>` : ""}
