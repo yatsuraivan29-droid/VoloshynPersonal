@@ -346,7 +346,8 @@ function emptyState(filtered = false) {
 }
 
 function homePage() {
-  const currentJobs = state.jobs.filter(isActive).slice(0, 3);
+  const availableJobs = state.jobs.filter(isActive);
+  const currentJobs = availableJobs.slice(0, 3);
   const benefits = [
     ["◫", "benefitJobsTitle", "benefitJobsText"],
     ["↗", "benefitApplicationTitle", "benefitApplicationText"],
@@ -385,7 +386,7 @@ function homePage() {
     <div class="container">
       <div class="section-heading"><span class="eyebrow">${escapeHTML(t("featuredEyebrow"))}</span><h2 id="featured-title">${escapeHTML(t("featuredTitle"))}</h2><p>${escapeHTML(t("featuredText"))}</p></div>
       ${currentJobs.length ? `<div class="job-grid">${currentJobs.map(jobCard).join("")}</div>` : emptyState()}
-      ${currentJobs.length ? `<div class="section-action"><a class="button button-outline" href="${routeURL("/jobs")}">${escapeHTML(t("allJobs"))}<span class="button-arrow" aria-hidden="true">→</span></a></div>` : ""}
+      ${availableJobs.length > 3 ? `<div class="section-action"><a class="button button-outline" href="${routeURL("/jobs")}">${escapeHTML(t("allJobs"))}<span class="button-arrow" aria-hidden="true">→</span></a></div>` : ""}
     </div>
   </section>
   <section class="cta-section">
